@@ -8,6 +8,24 @@ pub enum CompileError {
     Lex { line: usize, col: usize, text: String },
     /// `repairs`: lrpar's repair sequences, one string each, in lrpar's wording.
     Parse { line: usize, col: usize, found: String, repairs: Vec<String> },
+    AST { line: usize, col: usize, message: String },
+}
+
+pub enum ActionError {
+    ConversionError,
+    BadStringError{ line: usize, col: usize, message: String }
+}
+
+impl ActionError {
+    pub fn into_compile_error(self) -> Option<CompileError> {
+        match self {
+            ActionError::ConversionError => None,
+            ActionError::BadStringError { line, col, message } => {
+                Some(CompileError::AST { line, col, message })
+            }
+        }
+
+    }
 }
 
 impl CompileError {
@@ -47,6 +65,7 @@ impl CompileError {
             CompileError::Parse { line, col, found, .. } => {
                 (*line, *col, format!("unexpected {found}"))
             }
+            CompileError::AST { line, col, message } => (*line, *col, message.clone()),
         };
         let source = input.lines().nth(line - 1).unwrap_or("");
         let gutter = " ".repeat(line.to_string().len());

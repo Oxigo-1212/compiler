@@ -17,7 +17,7 @@ Type -> Result<Type, ()>: 'int' { Ok(Type::Int32) }
 												| Path { Ok(Type::Name($1?)) }
 												| '[' Type ',' 'INTEGER' ']'{ 
 																											let type_elem = $2?; 
-																											let size = convert_number($lexer, $4)?;
+																											let size = convert_lexeme($lexer, $4)?;
 																											Ok(Type::Array(Box::new(type_elem), size))
 																										};
 
@@ -75,7 +75,7 @@ ElementList -> Result<Vec<Expr>, ()>:
 
 Primary -> Result<Expr, ()>:
       Path { Ok(Expr::Path($1?)) }  // every name is a Path; name resolution decides what it means
-    | 'INTEGER' { Ok(Expr::Lit(Literal::Int(convert_number($lexer, $1)?))) }
+    | 'INTEGER' { Ok(Expr::Lit(Literal::Int(convert_lexeme($lexer, $1)?))) }
     | 'STRING' { Ok(Expr::Lit(Literal::Str(unescape(convert_lexeme($lexer, $1)?)?)))}  
     | 'true' { Ok(Expr::Lit(Literal::Bool(true))) }
     | 'false' { Ok(Expr::Lit(Literal::Bool(false))) }
@@ -345,10 +345,6 @@ fn convert_lexeme(lexer: &dyn NonStreamingLexer<DefaultLexerTypes>, //interface
 									tok: Result<DefaultLexeme, DefaultLexeme>) -> Result<String, ()> {
 				let tok = tok.map_err(|_| ())?;
 				Ok(lexer.span_str(tok.span()).to_string())
-}
-fn convert_number(lexer: &dyn NonStreamingLexer<DefaultLexerTypes>,
-									tok: Result<DefaultLexeme, DefaultLexeme>) -> Result<u64, ()>{
-							convert_lexeme(lexer, tok)?.parse::<u64>().map_err(|_| ())
 }
 // Turns a STRING token's text into its value: drops the surrounding quotes and
 // translates escapes. Contract: Literal::Str always holds this decoded text.

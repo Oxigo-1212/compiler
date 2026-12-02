@@ -4,7 +4,7 @@ Purpose: defines the operation rules of UPL and the abstract syntax tree (AST) n
 
 Reader: developers of the UPL compiler frontend.
 
-Updated: 2026-11-17.
+Updated: 2026-12-02.
 
 Level 1: operations. An operation is an expression that does not end in a block: a value, or operators applied to values. The rules are in `src/specs/parser.y`.
 
@@ -78,6 +78,7 @@ x        a::b      self
 
 - Literals and names are at the bottom of the chain, so they can appear wherever an expression can: `[1, 2][0]`, `.{ x: 3 }.x`.
 - Every name, including a plain variable `x`, is stored as `Expr::Path`. The parser has no scopes, so it cannot know whether a name is a variable, a function or a type. Name resolution decides that later, as in rustc.
+- `Literal::Int` stores the raw digit text (`String`) rather than a fixed-width integer. The parser accepts any digit sequence without overflowing, and type checking validates the value against the target integer range (since 2026-12-02).
 - Other choices: not yet reviewed.
 
 ### AST representation
@@ -86,15 +87,15 @@ Each alternative holds only what is written at that spot in the source, without 
 
 | Alternative | Source | Data |
 |:---|:---|:---|
-| `'INTEGER'` | `42` | the value |
+| `'INTEGER'` | `42` | the raw digit text |
 | `'STRING'` | `"hi"` | the decoded text |
 | `'true'`, `'false'` | `true` | the boolean |
 | `'self'` | `self` | its span only |
 
-A literal carries no name. In `let x: int = 42;` the name `x` belongs to the `Let` node, and the literal `42` holds only its value. The same literal could appear in `f(42)` or `[42]`, with no name at all:
+A literal carries no name. In `let x: int = 42;` the name `x` belongs to the `Let` node, and the literal `42` holds only its raw digit text (`"42"`). The same literal could appear in `f(42)` or `[42]`, with no name at all:
 
 ```text
-Let { name: "x", tpe: Int32, value: Lit(Int(42)), mutability: Not }
+Let { name: "x", tpe: Int32, value: Lit(Int("42")), mutability: Not }
 ```
 
 `self` carries only its span (`Expr::SelfValue(Span)`), because the parser cannot know which object it refers to. That depends on the call (`p.get()` or `q.get()`) at run time. A later pass checks that `self` is inside a method and gives it the type of that `impl`'s struct. Name resolution uses the span as the key of this use of `self`, as it does for a `Path`.

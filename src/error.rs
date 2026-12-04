@@ -1,6 +1,8 @@
 use lrlex::DefaultLexerTypes;
 use lrpar::{LexError, LexParseError, Lexeme, NonStreamingLexer, ParseRepair, Span};
 
+use crate::symbol::ResolveError;
+
 // @doc: error-report
 /// An error found while compiling, stored as plain values so later passes
 /// can create one without going through lrpar.
@@ -9,6 +11,7 @@ pub enum CompileError {
     /// `repairs`: lrpar's repair sequences, one string each, in lrpar's wording.
     Parse { line: usize, col: usize, found: String, repairs: Vec<String> },
     AST { line: usize, col: usize, message: String },
+    Resolve { line: usize, col: usize, message: String },
 }
 
 pub enum ActionError {
@@ -56,6 +59,26 @@ impl CompileError {
         }
     }
 
+    /// Converts a name-resolution error by translating its `Span` to `(line, col)`.
+    pub fn from_resolve(
+        e: &ResolveError,
+        lexer: &dyn NonStreamingLexer<DefaultLexerTypes<u32>>,
+    ) -> CompileError {
+        let (span, message) = match e {
+            ResolveError::UnresolvedName { name, span } => {
+                (*span, format!("unresolved name '{name}'"))
+            }
+            ResolveError::DuplicateDefinition { name, span } => {
+                (*span, format!("duplicate definition '{name}'"))
+            }
+            ResolveError::DuplicateParameter { name, span } => {
+                (*span, format!("duplicate parameter '{name}'"))
+            }
+        };
+        let ((line, col), _) = lexer.line_col(span);
+        CompileError::Resolve { line, col, message }
+    }
+
     /// Prints the error in rustc style: message, location, source line, marker.
     pub fn report(&self, path: &str, input: &str) {
         let (line, col, message) = match self {
@@ -65,7 +88,8 @@ impl CompileError {
             CompileError::Parse { line, col, found, .. } => {
                 (*line, *col, format!("unexpected {found}"))
             }
-            CompileError::AST { line, col, message } => (*line, *col, message.clone()),
+            CompileError::AST { line, col, message }
+            | CompileError::Resolve { line, col, message } => (*line, *col, message.clone()),
         };
         let source = input.lines().nth(line - 1).unwrap_or("");
         let gutter = " ".repeat(line.to_string().len());

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use lrpar::Span;
 
-use crate::{ast::{Block, Expr, Function, ItemKind, SelfParam, Stmt, Type}, error::CompileError};
+use crate::ast::{Block, Expr, Function, ItemKind, SelfParam, Stmt, Type};
 
 type DefId = usize;
 
@@ -34,21 +34,20 @@ enum Res {
     Err
 }
 
-/// Name-resolution errors collected during the walk.
-/// Kept local to `symbol.rs` until `error.rs` adds a `CompileError` variant.
+/// Name-resolution errors collected during the walk, converted to `CompileError` in `error.rs`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum ResolveError {
+pub enum ResolveError {
     UnresolvedName { name: String, span: Span },
     DuplicateDefinition { name: String, span: Span },
     DuplicateParameter { name: String, span: Span },
 }
-struct Resolver {
+
+pub struct Resolver {
     defs: Vec<Def>,
     global_items: HashMap<(String, Namespace), DefId>,
     scopes: Vec<Scope>,
     results: HashMap<Span, Res>,
-    // TODO: switch to `Vec<CompileError>` once `error.rs` adds a resolution variant.
-    errors: Vec<ResolveError>,
+    pub errors: Vec<ResolveError>,
 }
 
 struct Scope {
@@ -72,7 +71,7 @@ impl Scope {
 
 impl Resolver {
     /// Creates an empty resolver ready to walk a parsed file's top-level items.
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             defs: Vec::new(),
             global_items: HashMap::new(),
@@ -85,7 +84,7 @@ impl Resolver {
     /// Runs two-pass name resolution over a single file's top-level items (Half 1):
     /// 1. Collect all top-level item declarations into `global_items` (order-independent).
     /// 2. Walk every item's types, initializers, and function bodies to link uses.
-    fn resolve(&mut self, items: &[ItemKind]) {
+    pub fn resolve(&mut self, items: &[ItemKind]) {
         self.collect_items(items);
         for item in items {
             self.resolve_item(item);

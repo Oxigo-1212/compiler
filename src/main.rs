@@ -77,6 +77,14 @@ fn main() {
             if print_ast {
                 ast_print::print_ast(&tree);
             }
+            let mut resolver = symbol::Resolver::new();
+            resolver.resolve(&tree);
+            for e in &resolver.errors {
+                CompileError::from_resolve(e, &lexer).report(&path, &input);
+            }
+            if !resolver.errors.is_empty() {
+                std::process::exit(1);
+            }
             // TODO: code generation; write the result to `_output` (default name undecided).
         }
         Some(Err(err)) => {

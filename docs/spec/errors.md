@@ -1,16 +1,20 @@
 # Errors
 
-How the compiler reports lexer and parser errors. Not part of the grammar.
+Purpose: defines how the UPL compiler represents, converts, and reports lexer, parser, Abstract Syntax Tree (AST) action, and name-resolution errors.
+
+Reader: developers of the UPL compiler frontend.
+
+Updated: 2026-12-04.
 
 ## error-report
 
 Source: `@doc: error-report` in `src/error.rs`
 
-Used by: `main` in `src/main.rs`, for every entry in the `errs` list returned by `parser_y::parse`.
+Used by: `main` in `src/main.rs`, for lexer and parser errors from `parser_y::parse`, AST-action errors from `ActionError`, and name-resolution errors from `Resolver::resolve`.
 
 ### Definition
 
-Each lexer or parser error is converted to a `CompileError` and printed to stderr in rustc style. The compiler then exits with code 1.
+Each compile error is converted to a `CompileError` and printed to stderr in rustc style. When any error is reported in a phase, the compiler exits with code 1.
 
 ```
 error: unexpected '}'
@@ -18,35 +22,52 @@ error: unexpected '}'
   |
 1 | fn main() { let x: int = 2 }
   |                            ^
-  = help: possible fixes:
-          1: Insert ;
 ```
 
-- **Lexer error** (no token rule matches): `error: unknown character '$'`, with no fixes listed.
-- **Parser error** (the tokens don't fit the grammar): `error: unexpected <token>`, or `unexpected end of file`. Then lrpar's repair sequences, one per line, in lrpar's own words: `Insert <token>`, `Delete <text>`, `Shift <text>` (keep this token). Consecutive deletes are merged, as in lrpar's `pp`. When lrpar finds no repair, the `help` lines are left out.
+- **Lexer error (`CompileError::Lex`):** Reported when no token rule matches (`error: unknown character '$'`).
+- **Parser error (`CompileError::Parse`):** Reported when tokens do not fit the grammar (`error: unexpected <token>`, or `unexpected end of file`). Repair suggestions from `lrpar` are not printed.
+- **AST-action error (`CompileError::AST`):** Reported when a grammar action fails after parsing succeeds with no `lrpar` errors (for example, an invalid string escape in `unescape`).
+- **Name-resolution error (`CompileError::Resolve`):** Reported for every `ResolveError` collected by `Resolver::resolve` (`unresolved name '<name>'`, `duplicate definition '<name>'`, `duplicate parameter '<name>'`).
 
-The `-->` line and the `^` show where lrpar *noticed* the error. For a missing `;` at the end of a line, this is the next token, often on the next line.
+The `-->` line and the `^` show where the phase located the error. For a missing `;` at the end of a line, `lrpar` notices the error at the next token, often on the next line.
+
+### Pipeline order
+
+`main` in `src/main.rs` reports errors phase by phase:
+
+1. **Report `lrpar` errors:** Convert every `LexParseError` in `errs` with `CompileError::from_lrpar`, print each one, and exit with code 1 if `errs` is non-empty.
+2. **Report AST-action error:** If `errs` is empty and `result` is `Some(Err(err))`, convert `err` with `ActionError::into_compile_error`, print it if `Some`, and exit with code 1. If `result` is `None`, exit with code 1.
+3. **Report name-resolution errors:** If `result` is `Some(Ok(tree))`, run `Resolver::resolve(&tree)`, convert every `ResolveError` with `CompileError::from_resolve`, print each one, and exit with code 1 if `resolver.errors` is non-empty.
 
 ### Intention
 
-The rustc layout shows the error in its source line, so it is easy to find.
+The rustc layout shows each error beside its source line so readers can locate the fault directly.
 
-The message reports only what lrpar found. lrpar owns the parsing and error recovery, so any rule we add on top is a guess about its results. For that reason the compiler does not:
+For syntax errors, the message reports only what `lrpar` found. Because `lrpar` owns parsing and error recovery, any extra guess can mislead:
 
-- name one "expected" token. lrpar often finds several repairs of equal cost, and picking one misleads. `for i in range 1..3` once printed `expected '%'`.
-- add context such as "in this `for` loop" from the nearest keyword. That keyword can belong to a different statement.
+- **No single "expected" token:** `lrpar` often finds several repairs of equal cost, and picking one misleads (`for i in range 1..3` once printed `expected '%'`).
+- **No inferred statement context:** Guessing context such as "in this `for` loop" from the nearest keyword can point to a different statement.
 
-### Representation (2026-11-17)
+### Representation (2026-12-04)
 
 ```rust
-enum CompileError {
-    Lex   { line, col, text: String },
-    Parse { line, col, found: String, repairs: Vec<String> },
+pub enum CompileError {
+    Lex     { line: usize, col: usize, text: String },
+    Parse   { line: usize, col: usize, found: String },
+    AST     { line: usize, col: usize, message: String },
+    Resolve { line: usize, col: usize, message: String },
+}
+
+pub enum ActionError {
+    ConversionError,
+    BadStringError { line: usize, col: usize, message: String },
 }
 ```
 
-The variants hold plain values only. `CompileError::from_lrpar` is the only code that reads lrpar's error API (`span`, `lexeme`, `repairs`, `line_col`, `span_str`). `report` prints any `CompileError` without using lrpar, so later passes such as type checking can create and print errors the same way.
+- **Plain-value `CompileError`:** Every variant holds plain `line`, `col`, and `String` values. `CompileError::from_lrpar` and `CompileError::from_resolve` in `src/error.rs` are the only places that read `lrpar` and `lrlex` APIs (`span`, `lexeme`, `line_col`, `span_str`). `CompileError::report` prints any variant without depending on `lrpar`.
+- **Separate `ActionError`:** Grammar actions in `src/specs/parser.y` return `Result<T, ActionError>` and propagate failures with `?`. `ActionError::ConversionError` occurs when `lrpar` inserts a synthetic token during syntax recovery; `ActionError::into_compile_error` maps it to `None` so it never duplicates the `ParseError` already in `errs`. `ActionError::BadStringError` maps to `Some(CompileError::AST { .. })`.
+- **Separate `ResolveError`:** `src/symbol.rs` keeps `ResolveError` with raw `lrpar::Span` values so name resolution does not depend on the lexer. `CompileError::from_resolve` translates each `Span` to `(line, col)` via `lexer.line_col(span)`.
 
-Known limits: a tab in the source line moves the `^` to the wrong place. When lrpar gives every repair the same cost, the list can be long (14 fixes for `range 1..3`), and lrpar doesn't rank them.
+Known limits: a tab in the source line shifts the `^` marker to the wrong column. Because grammar actions short-circuit with `?`, only the first `BadStringError` in a file propagates out, and syntax errors in `errs` exit before `BadStringError` is inspected.
 
 Since: 2026-11-17

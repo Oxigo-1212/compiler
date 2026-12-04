@@ -287,7 +287,14 @@ impl Resolver {
                 // `let x: int = x;` resolves the RHS `x` to the outer binding.
                 self.resolve_type(&l.tpe);
                 self.resolve_expr(&l.value);
-                self.current_scope_mut().locals.insert(l.name.clone(), l.span);
+                if self.current_scope_mut().locals.contains_key(&l.name) {
+                    self.errors.push(ResolveError::DuplicateDefinition {
+                        name: l.name.clone(),
+                        span: l.span,
+                    });
+                } else {
+                    self.current_scope_mut().locals.insert(l.name.clone(), l.span);
+                }
             }
             Stmt::For(var, span, iter, body) => {
                 // Resolve the iterable in the outer scope before binding `var`.

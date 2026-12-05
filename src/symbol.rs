@@ -4,8 +4,9 @@ use lrpar::Span;
 
 use crate::ast::{Block, Expr, Function, ItemKind, SelfParam, Stmt, Type};
 
-type DefId = usize;
+pub type DefId = usize;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DefKind {
     Fn,
     Struct,
@@ -16,22 +17,31 @@ pub enum DefKind {
     Export,
     Mod,
 }
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Namespace {
     Type,
-    Value
+    Value,
 }
 
-struct Def {
-    id: DefId,
-    def_kind: DefKind,
-    span: Span
+#[derive(Debug)]
+pub struct Def {
+    pub id: DefId,
+    pub def_kind: DefKind,
+    pub span: Span,
 }
 
-enum Res {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Builtin {
+    Print,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Res {
     Local(Span),
     Item(DefId),
-    Err
+    Builtin(Builtin),
+    Err,
 }
 
 /// Name-resolution errors collected during the walk, converted to `CompileError` in `error.rs`.
@@ -43,10 +53,13 @@ pub enum ResolveError {
 }
 
 pub struct Resolver {
-    defs: Vec<Def>,
+    pub defs: Vec<Def>,
+    /// Maps an item declaration's `Span` (top-level or nested) to its `DefId`
+    /// so later passes (`typeck`, `tac`) can look up any item's `DefId` in O(1).
+    pub def_by_span: HashMap<Span, DefId>,
     global_items: HashMap<(String, Namespace), DefId>,
     scopes: Vec<Scope>,
-    results: HashMap<Span, Res>,
+    pub results: HashMap<Span, Res>,
     pub errors: Vec<ResolveError>,
 }
 
@@ -74,6 +87,7 @@ impl Resolver {
     pub fn new() -> Self {
         Self {
             defs: Vec::new(),
+            def_by_span: HashMap::new(),
             global_items: HashMap::new(),
             scopes: Vec::new(),
             results: HashMap::new(),
@@ -97,6 +111,7 @@ impl Resolver {
     fn alloc_def(&mut self, def_kind: DefKind, span: Span) -> DefId {
         let id = self.defs.len();
         self.defs.push(Def { id, def_kind, span });
+        self.def_by_span.insert(span, id);
         id
     }
 
@@ -146,6 +161,11 @@ impl Resolver {
 
         if let Some(&id) = self.global_items.get(&(name.to_string(), ns)) {
             self.results.insert(use_span, Res::Item(id));
+            return;
+        }
+        
+        if ns == Namespace::Value && name == "print" {
+            self.results.insert(use_span, Res::Builtin(Builtin::Print));
             return;
         }
 

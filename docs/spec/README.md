@@ -4,7 +4,7 @@ Purpose: index of the UPL frontend spec, and how its sections are laid out.
 
 Reader: developers of the UPL compiler frontend.
 
-Updated: 2026-12-04.
+Updated: 2026-12-05.
 
 The spec is ordered by the levels of the language, from tokens up to items. Each level contains the one below it, see [Levels of the language](../grammar.md#levels-of-the-language).
 
@@ -18,6 +18,7 @@ The spec is ordered by the levels of the language, from tokens up to items. Each
 | Types | [types.md](types.md) | Type |
 | Modules | [modules.md](modules.md) | Module layout, Paths, Visibility, Imports and exports |
 | Symbol table | [symbol-table.md](symbol-table.md) | Definition, Scopes inside a function body |
+| Type checking | [type-checking.md](type-checking.md) | Definition, Internal type representation, Outputs, Two-pass checking order, Checking rules |
 
 Theory: [ast.md](ast.md) explains what the AST is (structure without notation, before meaning), with the example `a + b * c`. [sdt.md](sdt.md) explains how the grammar actions build the AST, and why that translation is S-attributed.
 

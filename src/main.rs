@@ -1,10 +1,11 @@
 mod ast;
+mod ast_print;
 mod error;
 mod symbol;
 
 use error::CompileError;
 
-use lrlex::{lrlex_mod, DefaultLexeme, LexerDef};
+use lrlex::{lrlex_mod, DefaultLexeme};
 use lrpar::{lrpar_mod, Lexeme, Lexer, NonStreamingLexer};
 
 lrlex_mod!("specs/lexer.l");
@@ -18,6 +19,10 @@ const USAGE: &str = "usage: compiler <file.upl> [-o <output>] [--ast] [--tokens]
 fn usage() -> ! {
     eprintln!("{USAGE}"); // print the USAGE message for miss input.
     std::process::exit(1);
+}
+
+fn token_name(tok_id: u32) -> &'static str {
+    parser_y::token_epp(cfgrammar::TIdx(tok_id)).unwrap_or("?")
 }
 
 fn main() {
@@ -50,7 +55,7 @@ fn main() {
         for item in lexer.iter() {
             match item {
                 Ok(l) => { let l: DefaultLexeme = l;
-                    let name = lexerdef.get_rule_by_id(l.tok_id()).name().unwrap_or("?");
+                    let name = token_name(l.tok_id());
                     println!("{name:12} {:?}", lexer.span_str(l.span()));
                 }
                 Err(e) => eprintln!("{path}: lex error: {e}"),
@@ -60,21 +65,35 @@ fn main() {
     }
 
     let lexer = lexerdef.lexer(&input);
-    let (result, errs) = parser_y::parse(&lexer); for e in &errs {
+    let (result, errs) = parser_y::parse(&lexer);
+    for e in &errs {
         CompileError::from_lrpar(e, &lexer, &input).report(&path, &input);
     }
+    if !errs.is_empty() {
+        std::process::exit(1);
+    }
     match result {
-        Some(Ok(tree)) if errs.is_empty() => {
+        Some(Ok(tree)) => {
             if print_ast {
-                println!("{tree:#?}");
+                ast_print::print_ast(&tree);
+            }
+            let mut resolver = symbol::Resolver::new();
+            resolver.resolve(&tree);
+            for e in &resolver.errors {
+                CompileError::from_resolve(e, &lexer).report(&path, &input);
+            }
+            if !resolver.errors.is_empty() {
+                std::process::exit(1);
             }
             // TODO: code generation; write the result to `_output` (default name undecided).
         }
-        Some(Err(())) => {
-            eprintln!("{path}: error: could not build AST");
+        Some(Err(err)) => {
+            if let Some(compile_err) = err.into_compile_error() {
+                compile_err.report(&path, &input);
+            }
             std::process::exit(1);
         }
-        // Syntax errors (already printed above), or the parser gave up (None).
-        _ => std::process::exit(1),
+        // Parser gave up (None).
+        None => std::process::exit(1),
     }
 }

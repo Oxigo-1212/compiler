@@ -4,7 +4,7 @@ Purpose: index of the UPL frontend spec, and how its sections are laid out.
 
 Reader: developers of the UPL compiler frontend.
 
-Updated: 2026-11-25.
+Updated: 2026-12-04.
 
 The spec is ordered by the levels of the language, from tokens up to items. Each level contains the one below it, see [Levels of the language](../grammar.md#levels-of-the-language).
 
@@ -77,7 +77,7 @@ Each spec section is marked in the source with a comment `// @doc: <tag>` above 
 | `type` | [Type](types.md#type) |
 | `error-report` | [error-report](errors.md#error-report) |
 
-Error messages: [errors.md](errors.md) describes how lexer and parser errors are reported, from `src/error.rs`.
+Error messages: [errors.md](errors.md) describes how lexer, parser, AST-action, and name-resolution errors are reported, from `src/error.rs`.
 
 ## Drift check
 

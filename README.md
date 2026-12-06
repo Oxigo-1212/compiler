@@ -33,7 +33,7 @@ java -version
 Clone the repository and build with Cargo:
 
 ```bash
-git clone <repository-url>
+git clone https://github.com/Oxigo-1212/compiler.git
 cd compiler
 
 # Debug build (faster compilation)

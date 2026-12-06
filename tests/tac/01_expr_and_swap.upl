@@ -1,0 +1,14 @@
+fn main() {
+    let mut a: int = 1 + 2 * 3;
+    let mut b: int = -a;
+    let ok: bool = a > 0 && b < 0;
+    let either: bool = !ok || a == 7;
+
+    a = a + 10;
+    a, b = b, a;
+
+    print(a);
+    print(b);
+    print(ok);
+    print(either);
+}

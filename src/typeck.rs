@@ -63,7 +63,6 @@ pub struct TypeChecker<'a> {
     struct_by_name: HashMap<String, DefId>,
     accepted_methods: HashSet<Span>,
     current_ret: Option<Ty>,
-    current_self: Option<DefId>,
     loop_depth: usize,
     current_span: Span,
 }
@@ -84,7 +83,6 @@ impl<'a> TypeChecker<'a> {
             struct_by_name: HashMap::new(),
             accepted_methods: HashSet::new(),
             current_ret: None,
-            current_self: None,
             loop_depth: 0,
             current_span: Span::new(0, 0),
         }
@@ -241,7 +239,6 @@ impl<'a> TypeChecker<'a> {
 
     fn check_function(&mut self, func: &Function, sig: FnSig) {
         let prev_ret = self.current_ret.replace(sig.ret.clone());
-        let prev_self = std::mem::replace(&mut self.current_self, sig.self_struct);
         let prev_loop = std::mem::replace(&mut self.loop_depth, 0);
         let prev_span = std::mem::replace(&mut self.current_span, func.span);
 
@@ -265,7 +262,6 @@ impl<'a> TypeChecker<'a> {
         }
 
         self.current_ret = prev_ret;
-        self.current_self = prev_self;
         self.loop_depth = prev_loop;
         self.current_span = prev_span;
     }
@@ -322,6 +318,13 @@ impl<'a> TypeChecker<'a> {
                 self.loop_depth += 1;
                 self.check_expr(body, Expect::Stmt);
                 self.loop_depth -= 1;
+                false
+            }
+            Stmt::DoWhile(body, cond) => {
+                self.loop_depth += 1;
+                self.check_expr(body, Expect::Stmt);
+                self.loop_depth -= 1;
+                self.expect_expr(cond, &Ty::Bool, self.current_span, "'do ... while' condition");
                 false
             }
             Stmt::Loop(body) => {
@@ -704,5 +707,150 @@ impl<'a> TypeChecker<'a> {
 
     fn error(&mut self, span: Span, msg: impl Into<String>) {
         self.errors.push(TypeError { span, message: msg.into() });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::symbol::ResolveError;
+
+    fn analyze(src: &str) -> (Vec<ResolveError>, Vec<TypeError>) {
+        let lexerdef = crate::lexer_l::lexerdef();
+        let lexer = lexerdef.lexer(src);
+        let (result, errs) = crate::parser_y::parse(&lexer);
+        assert!(errs.is_empty(), "parse errors: {errs:?}");
+        let tree = match result { Some(Ok(t)) => t, _ => panic!("AST build failed") };
+
+        let mut resolver = Resolver::new();
+        resolver.resolve(&tree);
+        let mut checker = TypeChecker::new(&resolver);
+        checker.check(&tree);
+        let ty_errs = checker.errors;
+        (resolver.errors, ty_errs)
+    }
+
+    #[test]
+    fn scope_shadowing_duplicates_and_fn_boundary() {
+        // Parameter shadowing + inner-block shadowing + namespace coexistence (`struct P` + `fn P`)
+        let (res_errs, ty_errs) = analyze(
+            "struct P { x: int }
+             fn P() -> int { 1 }
+             fn f(x: int) -> int {
+                let x: int = x + P();
+                { let x: int = 2; print(x); }
+                let p: P = .{ x: x };
+                p.x
+             }",
+        );
+        assert!(res_errs.is_empty(), "{res_errs:?}");
+        assert!(ty_errs.is_empty(), "{ty_errs:?}");
+
+        // Same-scope duplicate `let`, duplicate params, and outer local capture across fn boundary
+        let (res_errs, _) = analyze(
+            "fn bad(a: int, a: int) {
+                let x: int = 1;
+                let x: int = 2;
+                fn inner() { print(x); }
+                inner();
+             }",
+        );
+        assert_eq!(res_errs.len(), 3, "{res_errs:?}");
+    }
+
+    #[test]
+    fn self_valid_and_invalid() {
+        let (res_errs, ty_errs) = analyze(
+            "struct Counter { n: int }
+             impl Counter {
+                fn inc(self) { self.n = self.n + 1; }
+                fn get(self) -> int { self.n }
+             }",
+        );
+        assert!(res_errs.is_empty(), "{res_errs:?}");
+        assert!(ty_errs.is_empty(), "{ty_errs:?}");
+
+        let (res_errs, _) = analyze(
+            "fn free() { print(self); }
+             struct S {}
+             impl S {
+                fn m(self) { fn nested() { print(self); } nested(); }
+             }",
+        );
+        assert_eq!(res_errs.len(), 2, "{res_errs:?}");
+    }
+
+    #[test]
+    fn init_assign_and_mutability_errors() {
+        let (res_errs, ty_errs) = analyze(
+            "fn helper() -> int { 1 }
+             fn main() {
+                let a: int = true;
+                let imm: int = 1;
+                imm = 2;
+                let mut m: int = 1;
+                m = false;
+                helper() = 3;
+                m, m = 1;
+             }",
+        );
+        assert!(res_errs.is_empty(), "{res_errs:?}");
+        // init mismatch, immutable assign, assign type mismatch, invalid target, count mismatch
+        assert!(ty_errs.len() >= 5, "{ty_errs:?}");
+    }
+
+    #[test]
+    fn operators_conditions_loops_and_do_while() {
+        let (res_errs, ty_errs) = analyze(
+            "fn main() {
+                let mut i: int = 0;
+                do {
+                    i = i + 1;
+                    if i == 2 { continue; }
+                } while i < 5;
+                let min_i: int = -2147483648;
+                print(min_i);
+             }",
+        );
+        assert!(res_errs.is_empty(), "{res_errs:?}");
+        assert!(ty_errs.is_empty(), "{ty_errs:?}");
+
+        let (res_errs, ty_errs) = analyze(
+            "fn main() {
+                let _a: int = 1 + true;
+                let _b: bool = !1;
+                let _c: bool = true < false;
+                if 1 {}
+                while 0 {}
+                do {} while 123;
+                for i in 1 {}
+                let _d: int = if true { 1 };
+                break;
+                continue;
+             }",
+        );
+        assert!(res_errs.is_empty(), "{res_errs:?}");
+        assert!(ty_errs.len() >= 10, "{ty_errs:?}");
+    }
+
+    #[test]
+    fn calls_print_arrays_overflow_and_poisoning() {
+        let (res_errs, ty_errs) = analyze(
+            "fn void_fn() {}
+             fn take_int(x: int) -> int { x }
+             fn main() {
+                let _big: int = 2147483648;
+                let _zero: [int, 0] = [1];
+                take_int(true);
+                take_int(1, 2);
+                print();
+                print(void_fn());
+                // Undeclared `missing` must NOT cause extra cascading type errors:
+                let _use_missing: int = missing + 1;
+             }",
+        );
+        assert_eq!(res_errs.len(), 1, "{res_errs:?}");
+        // overflow, zero-size array, wrong arg type, wrong arg count, print arity, print void
+        assert_eq!(ty_errs.len(), 6, "{ty_errs:?}");
     }
 }

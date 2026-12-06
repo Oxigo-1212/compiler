@@ -327,6 +327,10 @@ impl Resolver {
                 self.resolve_expr(cond);
                 self.resolve_expr(body);
             }
+            Stmt::DoWhile(body, cond) => {
+                self.resolve_expr(body);
+                self.resolve_expr(cond);
+            }
             Stmt::Loop(body) => self.resolve_expr(body),
             // Already registered during the block pre-pass; now walk its body.
             Stmt::Item(item) => self.resolve_item(item),

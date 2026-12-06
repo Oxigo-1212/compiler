@@ -150,6 +150,11 @@ fn _write_stmt(out: &mut String, stmt: &Stmt, prefix: &str, is_last: bool) {
             let _ = writeln!(out, "{prefix}{conn}Loop");
             _write_expr(out, body, &child_prefix, true);
         }
+        Stmt::DoWhile(body, cond) => {
+            let _ = writeln!(out, "{prefix}{conn}DoWhile");
+            _write_expr(out, body, &child_prefix, false);
+            _write_expr(out, cond, &child_prefix, true);
+        }
         Stmt::For(var, _span, iter, body) => {
             let _ = writeln!(out, "{prefix}{conn}For {var}");
             _write_expr(out, iter, &child_prefix, false);

@@ -87,15 +87,12 @@ fn main() {
             for e in &resolver.errors {
                 CompileError::from_resolve(e, &lexer).report(&path, &input);
             }
-            if !resolver.errors.is_empty() {
-                std::process::exit(1);
-            }
             let mut checker = typeck::TypeChecker::new(&resolver);
             checker.check(&tree);
             for e in &checker.errors {
                 CompileError::from_type(e, &lexer).report(&path, &input);
             }
-            if !checker.errors.is_empty() {
+            if !resolver.errors.is_empty() || !checker.errors.is_empty() {
                 std::process::exit(1);
             }
             let tac_program = tac::TacGen::new(&resolver, &checker).generate(&tree);

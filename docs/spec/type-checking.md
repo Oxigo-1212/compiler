@@ -109,8 +109,7 @@ pub(crate) struct TypeChecker<'a> {
 
     // Walk context (active only while checking a function or impl):
     current_ret: Option<Ty>,                         // expected return type of the enclosing fn
-    current_self: Option<DefId>,                     // struct DefId when inside an `impl` method
-    loop_depth: usize,                               // nesting depth of `while` / `loop` / `for`
+    loop_depth: usize,                               // nesting depth of `while` / `do ... while` / `loop` / `for`
     current_span: Span,                              // fallback location for AST nodes without a Span
 }
 ```
@@ -153,6 +152,7 @@ Because items in a module may refer to each other in any order (for example, `fn
 | `Stmt::Declaration(l)` | Lower `l.tpe` to `declared_ty`. Check `l.value` with expected type `Some(&declared_ty)`; error if `val_ty` does not match `declared_ty`. Store `local_types[l.span] = declared_ty` and `local_mut[l.span] = l.mutability`. |
 | `Stmt::Assign(targets, values)` | 1. Require `targets.len() == values.len()`. 2. For each target, verify it is an assignable **place** (`Expr::Path`, `Expr::Field`, or `Expr::Index`) and that its root binding is mutable (`Mut::Mut`). 3. Check each `values[i]` against `targets[i]`'s type. |
 | `Stmt::While(cond, body)` | Check `cond` has type `Ty::Bool`. Increment `loop_depth`, check `body`, decrement `loop_depth`. |
+| `Stmt::DoWhile(body, cond)` | Increment `loop_depth`, check `body`, decrement `loop_depth`. Check `cond` has type `Ty::Bool`. |
 | `Stmt::Loop(body)` | Increment `loop_depth`, check `body`, decrement `loop_depth`. |
 | `Stmt::For(var, span, iter, body)` | Check `iter` has type `Ty::Range`. Store `local_types[span] = Ty::Int` and `local_mut[span] = Mut::Not`. Increment `loop_depth`, check `body`, decrement `loop_depth`. |
 | `Stmt::Break` / `Stmt::Continue` | Error if `loop_depth == 0`. |

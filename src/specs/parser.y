@@ -159,6 +159,9 @@ Let -> Result<Let, ActionError>:
 While -> Result<Stmt, ActionError>:
       'while' Expr Block { Ok(Stmt::While(Box::new($2?), Box::new(Expr::Block($3?)))) }
     ;
+DoWhile -> Result<Stmt, ActionError>:
+      'do' Block 'while' Expr ';' { Ok(Stmt::DoWhile(Box::new(Expr::Block($2?)), Box::new($4?))) }
+    ;
 Loop -> Result<Stmt, ActionError>:
       'loop' Block { Ok(Stmt::Loop(Box::new(Expr::Block($2?)))) }
     ;
@@ -167,6 +170,7 @@ For -> Result<Stmt, ActionError>:
     ;
 LoopStmt -> Result<Stmt, ActionError>:
       While { $1 }
+    | DoWhile { $1 }
     | Loop { $1 }
     | For { $1 }
     | 'break' ';' { Ok(Stmt::Break) }

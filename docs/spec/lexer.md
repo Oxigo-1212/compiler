@@ -51,7 +51,7 @@ A keyword is a word that the language reserves for itself, so it cannot be used 
 ### Definition
 
 ```text
-let mut fn int bool true false if else while loop for in
+let mut fn int bool true false if else while do loop for in
 return break continue struct impl use mod self str
 pub root export as const static
 ```

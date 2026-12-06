@@ -42,7 +42,7 @@ TAC generation assumes both `Resolver` and `TypeChecker` succeeded with no error
 
 ### Scope of initial implementation (v1)
 
-- **Covered in v1:** `int`, `bool`, and `str` values; local and module-level variables; unary and binary arithmetic, comparison, and short-circuit logical operators; single and multi-target assignments; `if`/`else` (statement and value forms) and `if` without `else`; `while`, `loop`, `for` over `a..b`, `break`, and `continue` (plus `do ... while` if added to the grammar); top-level and nested functions (`param`, `call`, `return`); built-in `print`.
+- **Covered in v1:** `int`, `bool`, and `str` values; local and module-level variables; unary and binary arithmetic, comparison, and short-circuit logical operators; single and multi-target assignments; `if`/`else` (statement and value forms) and `if` without `else`; `while`, `do ... while`, `loop`, `for` over `a..b`, `break`, and `continue`; top-level and nested functions (`param`, `call`, `return`); built-in `print`.
 - **Deferred extensions:** structs, fields, methods, and arrays (extend `TacOp` with `LoadField`, `StoreField`, `LoadIndex`, `StoreIndex`, and allocation ops once scalar JVM execution works).
 
 ## Quadruple representation
@@ -294,6 +294,7 @@ L_end:
 | `Stmt::Declaration(l)` | Evaluate `v = gen_expr(&l.value)`, register unique var name for `l.span` with `var_types[name] = local_types[&l.span]`, emit `Assign(v -> var)`. |
 | `Stmt::Assign(targets, values)` | If `targets.len() == 1`, evaluate `values[0]` and emit `Assign` into `targets[0]`. If `targets.len() > 1`, evaluate **all** `values` into fresh temporaries first, then emit `Assign` into each target left to right so `a, b = b, a;` swaps correctly (see [Assignment](statements.md#assignment)). |
 | `Stmt::While(cond, body)` | Push `(L_start, L_end)` onto `loop_stack`; emit `L_start:`, eval `cond`, `ifFalse c goto L_end`, lower `body`, `goto L_start`, `L_end:`; pop `loop_stack`. |
+| `Stmt::DoWhile(body, cond)` | Push `(L_cond, L_end)` onto `loop_stack`; emit `L_start:`, lower `body`, `L_cond:`, eval `cond`, `if c goto L_start`, `L_end:`; pop `loop_stack`. |
 | `Stmt::Loop(body)` | Push `(L_start, L_end)`; emit `L_start:`, lower `body`, `goto L_start`, `L_end:`; pop. |
 | `Stmt::For(var, span, iter, body)` | For `Expr::Range(start, end)`: bind unique `var` (`Ty::Int`), emit `var = start`, evaluate `end` once and snapshot it into a fresh temp `t_end = end` (so mutating a bound variable inside the loop does not alter the limit); push `(L_step, L_end)`; emit `L_cond:`, `t_cmp = var < t_end`, `ifFalse t_cmp goto L_end`, lower `body`, `L_step:`, `t_next = var + 1`, `var = t_next`, `goto L_cond`, `L_end:`; pop. |
 | `Stmt::Break` | Emit `Goto(break_label)` from the top of `loop_stack`. |
@@ -307,9 +308,9 @@ L_end:
 - If a function has a non-`Void` return type and its body ends with a tail value `v`, `TacGen` emits `Return(Some(v))`.
 - If a function has return type `Void` and its last quad is not already `Return`, `TacGen` appends `Return(None)` so JVM codegen always ends `void` methods with a `return` instruction.
 
-#### `do ... while` (if added to the grammar)
+#### `do ... while`
 
-If `Stmt::DoWhile(body, cond)` is added, it lowers with the condition check after the body and `continue` jumping to the condition:
+`Stmt::DoWhile(body, cond)` lowers with the condition check after the body and `continue` jumping to `L_cond`:
 
 ```text
 L_start:

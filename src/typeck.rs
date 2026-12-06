@@ -61,6 +61,7 @@ pub struct TypeChecker<'a> {
     pub errors: Vec<TypeError>,
 
     struct_by_name: HashMap<String, DefId>,
+    accepted_methods: HashSet<Span>,
     current_ret: Option<Ty>,
     current_self: Option<DefId>,
     loop_depth: usize,
@@ -68,6 +69,8 @@ pub struct TypeChecker<'a> {
 }
 
 impl<'a> TypeChecker<'a> {
+    // ---- Entry point ----
+
     pub fn new(resolver: &'a Resolver) -> Self {
         Self {
             resolver,
@@ -79,6 +82,7 @@ impl<'a> TypeChecker<'a> {
             structs: HashMap::new(),
             errors: Vec::new(),
             struct_by_name: HashMap::new(),
+            accepted_methods: HashSet::new(),
             current_ret: None,
             current_self: None,
             loop_depth: 0,
@@ -92,116 +96,6 @@ impl<'a> TypeChecker<'a> {
         for item in items {
             self.check_item(item);
         }
-    }
-
-    // ---- Core helpers ----
-
-    fn error(&mut self, span: Span, msg: impl Into<String>) {
-        self.errors.push(TypeError { span, message: msg.into() });
-    }
-
-    fn format_ty(&self, ty: &Ty) -> String {
-        match ty {
-            Ty::Int => "int".into(),
-            Ty::Bool => "bool".into(),
-            Ty::Str => "str".into(),
-            Ty::Void => "void".into(),
-            Ty::Never => "never".into(),
-            Ty::Range => "range".into(),
-            Ty::Err => "<error>".into(),
-            Ty::Struct(id) => self
-                .structs
-                .get(id)
-                .map(|s| s.name.clone())
-                .unwrap_or_else(|| format!("struct#{id}")),
-            Ty::Array(el, n) => format!("[{}, {}]", self.format_ty(el), n),
-        }
-    }
-
-    fn types_match(a: &Ty, b: &Ty) -> bool {
-        if a == b || matches!(a, Ty::Err | Ty::Never) || matches!(b, Ty::Err | Ty::Never) {
-            return true;
-        }
-        matches!((a, b), (Ty::Array(ae, al), Ty::Array(be, bl)) if al == bl && Self::types_match(ae, be))
-    }
-
-    /// Checks `expr` against `expected`; records a mismatch error and returns `Ty::Err` on failure.
-    fn expect_expr(&mut self, expr: &Expr, expected: &Ty, span: Span, ctx: &str) -> Ty {
-        let found = self.check_expr(expr, Expect::Type(expected));
-        if !Self::types_match(&found, expected) {
-            self.error(
-                span,
-                format!("{ctx}: expected '{}', found '{}'", self.format_ty(expected), self.format_ty(&found)),
-            );
-            return Ty::Err;
-        }
-        found
-    }
-
-    /// Checks two operands against `op_ty` and yields `out_ty` (or `Ty::Err` if either failed).
-    fn check_pair(&mut self, l: &Expr, r: &Expr, op_ty: &Ty, out_ty: Ty, ctx: &str) -> Ty {
-        let lt = self.expect_expr(l, op_ty, self.current_span, ctx);
-        let rt = self.expect_expr(r, op_ty, self.current_span, ctx);
-        if lt == Ty::Err || rt == Ty::Err { Ty::Err } else { out_ty }
-    }
-
-    fn unify(&mut self, a: Ty, b: Ty, span: Span) -> Ty {
-        match (&a, &b) {
-            (Ty::Err, _) | (_, Ty::Err) => Ty::Err,
-            (Ty::Never, _) => b,
-            (_, Ty::Never) => a,
-            _ if Self::types_match(&a, &b) => a,
-            _ => {
-                self.error(span, format!("incompatible branch types: '{}' and '{}'", self.format_ty(&a), self.format_ty(&b)));
-                Ty::Err
-            }
-        }
-    }
-
-    fn check_args_any(&mut self, args: &[Expr]) -> Ty {
-        for a in args {
-            self.check_expr(a, Expect::AnyValue);
-        }
-        Ty::Err
-    }
-
-    fn lower_type(&mut self, ty: &Type) -> Ty {
-        match ty {
-            Type::Int32 => Ty::Int,
-            Type::Bool => Ty::Bool,
-            Type::Str => Ty::Str,
-            Type::Void => Ty::Void,
-            Type::Name(path) => match self.resolver.results.get(&path.pos).copied() {
-                Some(Res::Item(id)) if self.resolver.defs[id].def_kind == DefKind::Struct => Ty::Struct(id),
-                Some(Res::Err) | None => Ty::Err,
-                Some(_) => {
-                    self.error(path.pos, format!("'{}' is not a type", path.segments.join("::")));
-                    Ty::Err
-                }
-            },
-            Type::Array(elem, raw_size) => {
-                let elem_ty = self.lower_type(elem);
-                match raw_size.parse::<u64>() {
-                    Ok(0) => { self.error(self.current_span, "array size must be greater than 0"); Ty::Err }
-                    Ok(n) if elem_ty != Ty::Err => Ty::Array(Box::new(elem_ty), n),
-                    Ok(_) => Ty::Err,
-                    Err(_) => { self.error(self.current_span, format!("array size '{raw_size}' out of range")); Ty::Err }
-                }
-            }
-        }
-    }
-
-    fn build_fn_sig(&mut self, func: &Function, impl_struct: Option<DefId>) -> FnSig {
-        let prev = std::mem::replace(&mut self.current_span, func.span);
-        let self_struct = matches!(func.self_param, SelfParam::Value(_)).then_some(impl_struct).flatten();
-        let params = func.parameters.iter().map(|p| {
-            self.current_span = p.span;
-            self.lower_type(&p.return_type)
-        }).collect();
-        self.current_span = func.span;
-        let ret = func.return_type.as_ref().map_or(Ty::Void, |t| self.lower_type(t));
-        self.current_span = prev;
-        FnSig { self_struct, params, ret }
     }
 
     // ---- Pass 1: collect signatures and item types ----
@@ -256,6 +150,7 @@ impl<'a> TypeChecker<'a> {
                             self.error(m.node.span, format!("duplicate method '{}' in impl '{}'", m.node.name, imp.id));
                         } else {
                             methods.insert(m.node.name.clone(), sig);
+                            self.accepted_methods.insert(m.node.span);
                         }
                     }
                 }
@@ -273,6 +168,45 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    fn build_fn_sig(&mut self, func: &Function, impl_struct: Option<DefId>) -> FnSig {
+        let prev = std::mem::replace(&mut self.current_span, func.span);
+        let self_struct = matches!(func.self_param, SelfParam::Value(_)).then_some(impl_struct).flatten();
+        let params = func.parameters.iter().map(|p| {
+            self.current_span = p.span;
+            self.lower_type(&p.return_type)
+        }).collect();
+        self.current_span = func.span;
+        let ret = func.return_type.as_ref().map_or(Ty::Void, |t| self.lower_type(t));
+        self.current_span = prev;
+        FnSig { self_struct, params, ret }
+    }
+
+    fn lower_type(&mut self, ty: &Type) -> Ty {
+        match ty {
+            Type::Int32 => Ty::Int,
+            Type::Bool => Ty::Bool,
+            Type::Str => Ty::Str,
+            Type::Void => Ty::Void,
+            Type::Name(path) => match self.resolver.results.get(&path.pos).copied() {
+                Some(Res::Item(id)) if self.resolver.defs[id].def_kind == DefKind::Struct => Ty::Struct(id),
+                Some(Res::Err) | None => Ty::Err,
+                Some(_) => {
+                    self.error(path.pos, format!("'{}' is not a type", path.segments.join("::")));
+                    Ty::Err
+                }
+            },
+            Type::Array(elem, raw_size) => {
+                let elem_ty = self.lower_type(elem);
+                match raw_size.parse::<u64>() {
+                    Ok(0) => { self.error(self.current_span, "array size must be greater than 0"); Ty::Err }
+                    Ok(n) if elem_ty != Ty::Err => Ty::Array(Box::new(elem_ty), n),
+                    Ok(_) => Ty::Err,
+                    Err(_) => { self.error(self.current_span, format!("array size '{raw_size}' out of range")); Ty::Err }
+                }
+            }
+        }
+    }
+
     // ---- Pass 2: check items, functions, blocks, and statements ----
 
     fn check_item(&mut self, item: &ItemKind) {
@@ -285,6 +219,7 @@ impl<'a> TypeChecker<'a> {
             ItemKind::Impl(imp) => {
                 let Some(&struct_id) = self.struct_by_name.get(&imp.id) else { return };
                 for m in &imp.methods {
+                    if !self.accepted_methods.contains(&m.node.span) { continue; }
                     if let Some(sig) = self.structs.get(&struct_id).and_then(|s| s.methods.get(&m.node.name)).cloned() {
                         self.check_function(&m.node, sig);
                     }
@@ -456,33 +391,7 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
-    // ---- Expressions, fields, indexing, calls, struct literals ----
-
-    fn lookup_field(&mut self, base_ty: &Ty, name: &str) -> Ty {
-        match base_ty {
-            Ty::Struct(id) => self.structs.get(id).and_then(|s| s.fields.get(name)).cloned().unwrap_or_else(|| {
-                self.error(self.current_span, format!("no field '{name}' on '{}'", self.format_ty(base_ty)));
-                Ty::Err
-            }),
-            Ty::Err => Ty::Err,
-            other => {
-                self.error(self.current_span, format!("cannot access field '{name}' on '{}'", self.format_ty(other)));
-                Ty::Err
-            }
-        }
-    }
-
-    fn index_elem_ty(&mut self, arr_ty: Ty, idx: &Expr) -> Ty {
-        self.expect_expr(idx, &Ty::Int, self.current_span, "array index");
-        match arr_ty {
-            Ty::Array(elem, _) => *elem,
-            Ty::Err => Ty::Err,
-            other => {
-                self.error(self.current_span, format!("cannot index into '{}'", self.format_ty(&other)));
-                Ty::Err
-            }
-        }
-    }
+    // ---- Pass 2: check expressions ----
 
     fn check_expr(&mut self, expr: &Expr, expect: Expect<'_>) -> Ty {
         match expr {
@@ -531,9 +440,12 @@ impl<'a> TypeChecker<'a> {
                     self.check_pair(l, r, &Ty::Bool, Ty::Bool, "logical operator"),
                 BinOp::Eq | BinOp::Ne => {
                     let lt = self.check_expr(l, Expect::AnyValue);
-                    let rt = self.check_expr(r, Expect::Type(&lt));
+                    let r_expect = if lt == Ty::Never { Expect::AnyValue } else { Expect::Type(&lt) };
+                    let rt = self.check_expr(r, r_expect);
                     if lt == Ty::Err || rt == Ty::Err { return Ty::Err; }
-                    if !matches!(lt, Ty::Int | Ty::Bool | Ty::Str) || !Self::types_match(&lt, &rt) {
+                    let ok_lhs = matches!(lt, Ty::Int | Ty::Bool | Ty::Str | Ty::Never);
+                    let ok_rhs = matches!(rt, Ty::Int | Ty::Bool | Ty::Str | Ty::Never);
+                    if !ok_lhs || !ok_rhs || !Self::types_match(&lt, &rt) {
                         self.error(self.current_span, format!("cannot compare '{}' and '{}'", self.format_ty(&lt), self.format_ty(&rt)));
                         return Ty::Err;
                     }
@@ -586,48 +498,24 @@ impl<'a> TypeChecker<'a> {
             }
             Expr::Array(elems) => {
                 let len = elems.len() as u64;
-                let elem_ty = match expect {
+                let mut elem_ty = match expect {
                     Expect::Type(Ty::Array(exp, _)) => (**exp).clone(),
-                    _ => self.check_expr(&elems[0], Expect::AnyValue),
+                    _ => Ty::Never,
                 };
-                let start = usize::from(!matches!(expect, Expect::Type(Ty::Array(_, _))));
-                for e in &elems[start..] {
-                    if elem_ty == Ty::Err { self.check_expr(e, Expect::AnyValue); }
-                    else { self.expect_expr(e, &elem_ty, self.current_span, "array element"); }
+                for e in elems {
+                    match &elem_ty {
+                        Ty::Err => { self.check_expr(e, Expect::AnyValue); }
+                        Ty::Never => { elem_ty = self.check_expr(e, Expect::AnyValue); }
+                        expected => {
+                            let expected = expected.clone();
+                            self.expect_expr(e, &expected, self.current_span, "array element");
+                        }
+                    }
                 }
                 if elem_ty == Ty::Err { Ty::Err } else { Ty::Array(Box::new(elem_ty), len) }
             }
             Expr::FieldInits(inits) => self.check_field_inits(inits, expect),
         }
-    }
-
-    fn check_field_inits(&mut self, inits: &[crate::ast::FieldInit], expect: Expect<'_>) -> Ty {
-        let Expect::Type(Ty::Struct(id)) = expect else {
-            if !matches!(expect, Expect::Type(Ty::Err)) {
-                self.error(self.current_span, "cannot infer struct type for struct literal");
-            }
-            for init in inits { self.check_expr(&init.value, Expect::AnyValue); }
-            return Ty::Err;
-        };
-        let Some(fields) = self.structs.get(id).map(|s| s.fields.clone()) else { return Ty::Err };
-        let mut seen = HashSet::new();
-        for init in inits {
-            if !seen.insert(init.name.clone()) {
-                self.error(init.pos, format!("duplicate field '{}' in struct literal", init.name));
-            }
-            if let Some(fty) = fields.get(&init.name) {
-                self.expect_expr(&init.value, fty, init.pos, &format!("field '{}'", init.name));
-            } else {
-                self.error(init.pos, format!("unknown field '{}' on '{}'", init.name, self.format_ty(&Ty::Struct(*id))));
-                self.check_expr(&init.value, Expect::AnyValue);
-            }
-        }
-        for name in fields.keys() {
-            if !seen.contains(name) {
-                self.error(self.current_span, format!("missing field '{name}' in '{}'", self.format_ty(&Ty::Struct(*id))));
-            }
-        }
-        Ty::Struct(*id)
     }
 
     fn check_call(&mut self, callee: &Expr, args: &[Expr]) -> Ty {
@@ -690,5 +578,131 @@ impl<'a> TypeChecker<'a> {
                 None => { self.check_expr(arg, Expect::AnyValue); }
             }
         }
+    }
+
+    fn check_args_any(&mut self, args: &[Expr]) -> Ty {
+        for a in args {
+            self.check_expr(a, Expect::AnyValue);
+        }
+        Ty::Err
+    }
+
+    fn check_field_inits(&mut self, inits: &[crate::ast::FieldInit], expect: Expect<'_>) -> Ty {
+        let Expect::Type(Ty::Struct(id)) = expect else {
+            if !matches!(expect, Expect::Type(Ty::Err)) {
+                self.error(self.current_span, "cannot infer struct type for struct literal");
+            }
+            for init in inits { self.check_expr(&init.value, Expect::AnyValue); }
+            return Ty::Err;
+        };
+        let Some(fields) = self.structs.get(id).map(|s| s.fields.clone()) else { return Ty::Err };
+        let mut seen = HashSet::new();
+        for init in inits {
+            if !seen.insert(init.name.clone()) {
+                self.error(init.pos, format!("duplicate field '{}' in struct literal", init.name));
+            }
+            if let Some(fty) = fields.get(&init.name) {
+                self.expect_expr(&init.value, fty, init.pos, &format!("field '{}'", init.name));
+            } else {
+                self.error(init.pos, format!("unknown field '{}' on '{}'", init.name, self.format_ty(&Ty::Struct(*id))));
+                self.check_expr(&init.value, Expect::AnyValue);
+            }
+        }
+        for name in fields.keys() {
+            if !seen.contains(name) {
+                self.error(self.current_span, format!("missing field '{name}' in '{}'", self.format_ty(&Ty::Struct(*id))));
+            }
+        }
+        Ty::Struct(*id)
+    }
+
+    fn lookup_field(&mut self, base_ty: &Ty, name: &str) -> Ty {
+        match base_ty {
+            Ty::Struct(id) => self.structs.get(id).and_then(|s| s.fields.get(name)).cloned().unwrap_or_else(|| {
+                self.error(self.current_span, format!("no field '{name}' on '{}'", self.format_ty(base_ty)));
+                Ty::Err
+            }),
+            Ty::Err => Ty::Err,
+            other => {
+                self.error(self.current_span, format!("cannot access field '{name}' on '{}'", self.format_ty(other)));
+                Ty::Err
+            }
+        }
+    }
+
+    fn index_elem_ty(&mut self, arr_ty: Ty, idx: &Expr) -> Ty {
+        self.expect_expr(idx, &Ty::Int, self.current_span, "array index");
+        match arr_ty {
+            Ty::Array(elem, _) => *elem,
+            Ty::Err => Ty::Err,
+            other => {
+                self.error(self.current_span, format!("cannot index into '{}'", self.format_ty(&other)));
+                Ty::Err
+            }
+        }
+    }
+
+    // ---- Core helpers ----
+
+    /// Checks `expr` against `expected`; records a mismatch error and returns `Ty::Err` on failure.
+    fn expect_expr(&mut self, expr: &Expr, expected: &Ty, span: Span, ctx: &str) -> Ty {
+        let found = self.check_expr(expr, Expect::Type(expected));
+        if !Self::types_match(&found, expected) {
+            self.error(
+                span,
+                format!("{ctx}: expected '{}', found '{}'", self.format_ty(expected), self.format_ty(&found)),
+            );
+            return Ty::Err;
+        }
+        found
+    }
+
+    /// Checks two operands against `op_ty` and yields `out_ty` (or `Ty::Err` if either failed).
+    fn check_pair(&mut self, l: &Expr, r: &Expr, op_ty: &Ty, out_ty: Ty, ctx: &str) -> Ty {
+        let lt = self.expect_expr(l, op_ty, self.current_span, ctx);
+        let rt = self.expect_expr(r, op_ty, self.current_span, ctx);
+        if lt == Ty::Err || rt == Ty::Err { Ty::Err } else { out_ty }
+    }
+
+    fn unify(&mut self, a: Ty, b: Ty, span: Span) -> Ty {
+        match (&a, &b) {
+            (Ty::Err, _) | (_, Ty::Err) => Ty::Err,
+            (Ty::Never, _) => b,
+            (_, Ty::Never) => a,
+            _ if Self::types_match(&a, &b) => a,
+            _ => {
+                self.error(span, format!("incompatible branch types: '{}' and '{}'", self.format_ty(&a), self.format_ty(&b)));
+                Ty::Err
+            }
+        }
+    }
+
+    fn types_match(a: &Ty, b: &Ty) -> bool {
+        if a == b || matches!(a, Ty::Err | Ty::Never) || matches!(b, Ty::Err | Ty::Never) {
+            return true;
+        }
+        matches!((a, b), (Ty::Array(ae, al), Ty::Array(be, bl)) if al == bl && Self::types_match(ae, be))
+    }
+
+    fn format_ty(&self, ty: &Ty) -> String {
+        match ty {
+            Ty::Int => "int".into(),
+            Ty::Bool => "bool".into(),
+            Ty::Str => "str".into(),
+            Ty::Void => "void".into(),
+            Ty::Never => "never".into(),
+            Ty::Range => "range".into(),
+            Ty::Err => "<error>".into(),
+            Ty::Struct(id) => self
+                .structs
+                .get(id)
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| format!("struct#{id}")),
+            Ty::Array(el, n) => format!("[{}, {}]", self.format_ty(el), n),
+        }
+    }
+
+    fn error(&mut self, span: Span, msg: impl Into<String>) {
+        self.errors.push(TypeError { span, message: msg.into() });
     }
 }

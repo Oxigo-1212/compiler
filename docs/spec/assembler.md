@@ -6,7 +6,7 @@ Reader: developers of the UPL compiler.
 
 Updated: 2026-12-06.
 
-This page has no `@doc:` tag of its own. Bytecode generation runs after TAC generation ([tac.md](tac.md)) and optional TAC optimization. It reads `TacProgram` and emits a standalone `.class` file runnable directly with `java`.
+This page has no `@doc:` tag of its own. Bytecode generation runs after TAC generation ([tac.md](tac.md)) and optional TAC optimization ([optimizer.md](optimizer.md)). It reads `TacProgram` and emits a standalone `.class` file runnable directly with `java`.
 
 Sections:
 
@@ -34,7 +34,7 @@ AST (src/ast.rs)
   └─▶ Resolver (src/symbol.rs)
         └─▶ TypeChecker (src/typeck.rs)
               └─▶ TacGen (src/tac.rs)
-                    └─▶ [optional TAC optimizer]
+                    └─▶ [optional TAC optimizer (src/opt.rs)]
                           └─▶ Assembler (src/assembler.rs) ──▶ <ClassName>.class ──▶ java <ClassName>
 ```
 

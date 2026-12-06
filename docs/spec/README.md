@@ -20,6 +20,7 @@ The spec is ordered by the levels of the language, from tokens up to items. Each
 | Symbol table | [symbol-table.md](symbol-table.md) | Definition, Scopes inside a function body |
 | Type checking | [type-checking.md](type-checking.md) | Definition, Internal type representation, Outputs, Two-pass checking order, Checking rules |
 | TAC (IR) | [tac.md](tac.md) | Definition, Quadruple representation, Identifiers and retained types, Textual format, AST-to-TAC lowering rules, Optimization hooks |
+| Optimizer (TAC) | [optimizer.md](optimizer.md) | Definition, Constant folding and algebraic simplification, Local propagation and CSE, Control-flow simplification, Global liveness and DCE, Slot compaction |
 | Assembler (JVM) | [assembler.md](assembler.md) | Definition, Class file layout, Constant pool, Type descriptors and local slot mapping, TAC-to-JVM instruction lowering, Label backpatching, Operand stack management |
 
 Theory: [ast.md](ast.md) explains what the AST is (structure without notation, before meaning), with the example `a + b * c`. [sdt.md](sdt.md) explains how the grammar actions build the AST, and why that translation is S-attributed.

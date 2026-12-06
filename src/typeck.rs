@@ -96,6 +96,28 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    /// Verifies that a runnable program defines `fn main()` with no parameters and `void` return.
+    pub fn check_main(&mut self, items: &[ItemKind]) {
+        let main_fn = items.iter().find_map(|item| match item {
+            ItemKind::Function(v) if v.node.name == "main" => Some(&v.node),
+            _ => None,
+        });
+        let Some(func) = main_fn else {
+            self.error(Span::new(0, 0), "'main' function not found");
+            return;
+        };
+        let Some(&id) = self.resolver.def_by_span.get(&func.span) else { return };
+        let Some(sig) = self.fn_sigs.get(&id) else { return };
+        let has_params = !sig.params.is_empty();
+        let bad_ret = sig.ret != Ty::Void && sig.ret != Ty::Err;
+        if has_params {
+            self.error(func.span, "'main' function must not take parameters");
+        }
+        if bad_ret {
+            self.error(func.span, "'main' function must not return a value");
+        }
+    }
+
     // ---- Pass 1: collect signatures and item types ----
 
     fn collect_items(&mut self, items: &[ItemKind]) {
@@ -852,5 +874,28 @@ mod tests {
         assert_eq!(res_errs.len(), 1, "{res_errs:?}");
         // overflow, zero-size array, wrong arg type, wrong arg count, print arity, print void
         assert_eq!(ty_errs.len(), 6, "{ty_errs:?}");
+    }
+
+    #[test]
+    fn check_main_validation() {
+        let check_entry = |src: &str| {
+            let lexerdef = crate::lexer_l::lexerdef();
+            let lexer = lexerdef.lexer(src);
+            let (result, errs) = crate::parser_y::parse(&lexer);
+            assert!(errs.is_empty(), "parse errors: {errs:?}");
+            let tree = match result { Some(Ok(t)) => t, _ => panic!("AST build failed") };
+            let mut resolver = Resolver::new();
+            resolver.resolve(&tree);
+            let mut checker = TypeChecker::new(&resolver);
+            checker.check(&tree);
+            checker.check_main(&tree);
+            checker.errors
+        };
+
+        assert!(check_entry("fn main() {}").is_empty());
+        assert_eq!(check_entry("fn helper() {}").len(), 1);
+        assert_eq!(check_entry("fn main(x: int) {}").len(), 1);
+        assert_eq!(check_entry("fn main() -> int { 0 }").len(), 1);
+        assert_eq!(check_entry("fn main(x: int) -> int { x }").len(), 2);
     }
 }

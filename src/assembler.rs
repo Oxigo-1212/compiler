@@ -32,6 +32,7 @@ struct ConstantPool {
 impl ConstantPool {
     fn new() -> Self { Self { entries: Vec::new(), index: HashMap::new() } }
 
+    /// Inserts `entry` if absent and returns its 1-based constant pool index.
     fn add(&mut self, entry: CpEntry) -> u16 {
         if let Some(&idx) = self.index.get(&entry) {
             return idx;
@@ -47,6 +48,7 @@ impl ConstantPool {
     fn class(&mut self, name: &str) -> u16 { let n = self.utf8(name); self.add(CpEntry::Class(n)) }
     fn string(&mut self, s: &str) -> u16 { let u = self.utf8(s); self.add(CpEntry::String(u)) }
 
+    /// Interns `(Class, NameAndType)` pair shared by fieldref and methodref entries.
     fn member(&mut self, class: &str, name: &str, desc: &str) -> (u16, u16) {
         let (c, n, d) = (self.class(class), self.utf8(name), self.utf8(desc));
         (c, self.add(CpEntry::NameAndType(n, d)))
@@ -62,6 +64,7 @@ impl ConstantPool {
         self.add(CpEntry::Methodref(c, nt))
     }
 
+    /// Serializes `constant_pool_count` followed by tagged `cp_info` entries (JVMS Table 4.4-A).
     fn write_to(&self, out: &mut Vec<u8>) {
         put_u2(out, (self.entries.len() + 1) as u16);
         for entry in &self.entries {
@@ -91,10 +94,12 @@ impl ConstantPool {
     }
 }
 
+/// Maps a UPL type to its JVM field/return descriptor (`I`, `Z`, `Ljava/lang/String;`, `V`).
 fn ty_desc(ty: &Ty) -> &'static str {
     match ty { Ty::Int => "I", Ty::Bool => "Z", Ty::Str => "Ljava/lang/String;", _ => "V" }
 }
 
+/// Builds the JVM method descriptor; `main` always uses `([Ljava/lang/String;)V`.
 fn fn_desc(func: &TacFunction) -> String {
     if func.name == "main" {
         return "([Ljava/lang/String;)V".to_string();
@@ -143,6 +148,7 @@ impl MethodEmitter {
         }
     }
 
+    /// Updates current operand stack depth by `delta` and records peak `max_stack`.
     fn stack(&mut self, delta: i16) {
         self.cur_stack = self.cur_stack.saturating_add_signed(delta);
         self.max_stack = self.max_stack.max(self.cur_stack);
@@ -152,18 +158,21 @@ impl MethodEmitter {
     fn u2(&mut self, v: u16) { self.code.extend_from_slice(&v.to_be_bytes()); }
     fn i2(&mut self, v: i16) { self.code.extend_from_slice(&v.to_be_bytes()); }
 
+    /// Emits a 3-byte opcode taking a `u2` constant-pool index (`getstatic`, `invoke*`, etc.).
     fn cp_op(&mut self, op: u8, idx: u16, delta: i16) {
         self.u1(op);
         self.u2(idx);
         self.stack(delta);
     }
 
+    /// Loads a constant-pool entry via 2-byte `ldc` (index <= 255) or 3-byte `ldc_w`.
     fn ldc(&mut self, idx: u16) {
         if idx <= 0xFF { self.u1(0x12); self.u1(idx as u8); } // ldc
         else { self.u1(0x13); self.u2(idx); }                 // ldc_w
         self.stack(1);
     }
 
+    /// Pushes a 32-bit integer using the shortest valid JVM encoding (`iconst`/`bipush`/`sipush`/`ldc`).
     fn int_const(&mut self, cp: &mut ConstantPool, n: i32) {
         match n {
             -1 => { self.u1(0x02); self.stack(1); }                                 // iconst_m1
@@ -174,6 +183,7 @@ impl MethodEmitter {
         }
     }
 
+    /// Emits a local load or store using 1-byte `_0.._3`, 2-byte indexed, or 4-byte `wide` form.
     fn slot_op(&mut self, slot: u16, is_str: bool, store: bool) {
         let (short_base, wide_op, delta) = match (is_str, store) {
             (false, false) => (0x1A, 0x15, 1),  // iload_0 / iload
@@ -193,6 +203,7 @@ impl MethodEmitter {
         self.u1(0x82); self.stack(-1); // ixor
     }
 
+    /// Pass 1: emits a branch opcode with a `0` placeholder and records it for Pass 2 backpatching.
     fn branch(&mut self, op: u8, target: LabelId) {
         let pc = self.code.len();
         self.u1(op);
@@ -260,17 +271,22 @@ impl<'a> Assembler<'a> {
             methods.push(asm.compile_method(f, &f.quads, ACC_PUBLIC | ACC_STATIC, &desc, false));
         }
 
+        // Serialize binary JVMS ClassFile (Chapter 4).
         let mut out = Vec::new();
         put_u4(&mut out, 0xCAFE_BABE); // magic
         put_u2s(&mut out, &[0, 49]);   // minor 0, major 49 (Java 5.0: no StackMapTable required)
         asm.cp.write_to(&mut out);
+        // access_flags, this_class, super_class, interfaces_count = 0, fields_count
         put_u2s(&mut out, &[ACC_PUBLIC | ACC_SUPER, this_class, super_class, 0, fields.len() as u16]);
         for (name_idx, desc_idx) in fields {
+            // field_info: access_flags, name_index, descriptor_index, attributes_count = 0
             put_u2s(&mut out, &[ACC_PUBLIC | ACC_STATIC, name_idx, desc_idx, 0]);
         }
         put_u2(&mut out, methods.len() as u16);
         for m in methods {
+            // method_info header + 1 attribute ("Code")
             put_u2s(&mut out, &[m.flags, m.name_idx, m.desc_idx, 1, code_attr]);
+            // Code attribute_length = 12 fixed header/trailer bytes + code_length
             put_u4(&mut out, (12 + m.code.len()) as u32);
             put_u2s(&mut out, &[m.max_stack, m.max_locals]);
             put_u4(&mut out, m.code.len() as u32);
@@ -281,6 +297,7 @@ impl<'a> Assembler<'a> {
         out
     }
 
+    /// Lowers a method's TAC quadruples into bytecode, backpatches branches, and packages metadata.
     fn compile_method(
         &mut self, func: &TacFunction, quads: &[Quad], flags: u16, desc: &str, append_return: bool,
     ) -> CompiledMethod {
@@ -296,6 +313,7 @@ impl<'a> Assembler<'a> {
         }
     }
 
+    /// Loads from (`store = false`) or stores into (`store = true`) a temp, local slot, or static global.
     fn access_place(&mut self, m: &mut MethodEmitter, op: &Operand, func: &TacFunction, store: bool) {
         match op {
             Operand::Temp(id) => m.slot_op(m.temp_slots[*id], func.temp_types.get(*id) == Some(&Ty::Str), store),
@@ -314,6 +332,7 @@ impl<'a> Assembler<'a> {
         }
     }
 
+    /// Pushes any value TAC operand (literal, temp, local variable, or global) onto the JVM operand stack.
     fn load(&mut self, m: &mut MethodEmitter, op: &Operand, func: &TacFunction) {
         match op {
             Operand::Int(n) => m.int_const(&mut self.cp, *n),

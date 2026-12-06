@@ -5,6 +5,7 @@ mod symbol;
 mod typeck;
 mod tac;
 mod assembler;
+mod opt;
 
 use error::CompileError;
 
@@ -14,8 +15,9 @@ use lrpar::{lrpar_mod, Lexeme, Lexer, NonStreamingLexer};
 lrlex_mod!("specs/lexer.l");
 lrpar_mod!("specs/parser.y");
 
-const USAGE: &str = "usage: compiler <file.upl> [-o <output>] [--ast] [--tac] [--tokens]
+const USAGE: &str = "usage: compiler <file.upl> [-o <output>] [-O|--opt] [--ast] [--tac] [--tokens]
   -o <output>  output .class file path (default: <ClassName>.class)
+  -O, --opt    optimize TAC before printing/assembling
   --ast        print the syntax tree
   --tac        print the three-address code (TAC)
   --tokens     print the token stream instead of parsing";
@@ -65,6 +67,7 @@ fn main() {
     let mut print_ast = false;
     let mut print_tac = false;
     let mut print_tokens = false;
+    let mut optimize = false;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -72,6 +75,7 @@ fn main() {
             "--ast" => print_ast = true,
             "--tac" => print_tac = true,
             "--tokens" => print_tokens = true,
+            "-O" | "--opt" => optimize = true,
             "-o" => output = Some(args.next().unwrap_or_else(|| usage())), // if there is missing input for the file compiler file.UPL than this will return the usage above.
             _ if arg.starts_with('-') => usage(),
             _ if std::path::Path::new(&arg).extension() != Some("upl".as_ref()) => usage(),
@@ -120,13 +124,17 @@ fn main() {
             }
             let mut checker = typeck::TypeChecker::new(&resolver);
             checker.check(&tree);
+            checker.check_main(&tree);
             for e in &checker.errors {
                 CompileError::from_type(e, &lexer).report(&path, &input);
             }
             if !resolver.errors.is_empty() || !checker.errors.is_empty() {
                 std::process::exit(1);
             }
-            let tac_program = tac::TacGen::new(&resolver, &checker).generate(&tree);
+            let mut tac_program = tac::TacGen::new(&resolver, &checker).generate(&tree);
+            if optimize {
+                opt::optimize(&mut tac_program);
+            }
             if print_tac {
                 print!("{tac_program}");
             }

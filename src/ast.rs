@@ -6,7 +6,7 @@ pub enum Type {
     Bool,
     Str,
     Name(Path), // a struct, possibly in another module: Point, root::geo::Point
-    Array(Box<Type>, u64), // The box breaks the recursion of the type. Type can't contain itself.
+    Array(Box<Type>, String), // The box breaks the recursion of the type. Type can't contain itself. Size is raw digits, checked in type checking.
     Void
 }
 
@@ -18,7 +18,7 @@ pub struct Path {
 
 #[derive(Debug)]
 pub enum Literal {
-    Int(u64),
+    Int(String), // raw digit text; range-checked in type checking
     Bool(bool),
     Str(String),
 }
@@ -75,6 +75,7 @@ pub struct FieldInit {
 pub enum Stmt {
     Declaration(Let), // let mut x: int = 1;
     While(Box<Expr>, Box<Expr>),          // condition, body: while c { }
+    DoWhile(Box<Expr>, Box<Expr>),        // body, condition: do { } while c;
     Loop(Box<Expr>),                      // body: loop { }
     For(String, Span, Box<Expr>, Box<Expr>), // variable, its span, iterable, body: for i in 0..n { }
     Break,                                // break;

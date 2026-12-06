@@ -1,0 +1,29 @@
+fn classify(x: int) -> int {
+    let debug: bool = false;
+    let mut res: int = 0;
+
+    if debug {
+        let ignored: int = x * 100;
+        print(ignored);
+    }
+
+    if x < 0 {
+        res = -x;
+        return res;
+        res = 999;
+        print(res);
+    } else {
+        if true {
+            res = x + 0;
+        } else {
+            res = x * 999;
+        }
+    }
+
+    res
+}
+
+fn main() {
+    print(classify(-7));
+    print(classify(5));
+}

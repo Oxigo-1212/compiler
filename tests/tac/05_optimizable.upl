@@ -1,0 +1,13 @@
+fn main() {
+    let x: int = 2 + 3 * 4;
+    let y: int = x + 0;
+    let z: int = y * 1;
+    let zero: int = z * 0;
+    let unused: int = 99 + 1;
+
+    if true {
+        print(z + zero);
+    } else {
+        print(unused);
+    }
+}

@@ -129,17 +129,21 @@ A loop runs a block again and again. A loop is a statement because it has no val
 ### Definition
 
 ```rust
-While -> Result<Stmt, ()>:
+While -> Result<Stmt, ActionError>:
       'while' Expr Block { Ok(Stmt::While(Box::new($2?), Box::new(Expr::Block($3?)))) }
     ;
-Loop -> Result<Stmt, ()>:
+DoWhile -> Result<Stmt, ActionError>:
+      'do' Block 'while' Expr ';' { Ok(Stmt::DoWhile(Box::new(Expr::Block($2?)), Box::new($4?))) }
+    ;
+Loop -> Result<Stmt, ActionError>:
       'loop' Block { Ok(Stmt::Loop(Box::new(Expr::Block($2?)))) }
     ;
-For -> Result<Stmt, ()>:
+For -> Result<Stmt, ActionError>:
       'for' 'ID' 'in' Expr Block { Ok(Stmt::For(convert_lexeme($lexer, $2)?, $span, Box::new($4?), Box::new(Expr::Block($5?)))) }
     ;
-LoopStmt -> Result<Stmt, ()>:
+LoopStmt -> Result<Stmt, ActionError>:
       While { $1 }
+    | DoWhile { $1 }
     | Loop { $1 }
     | For { $1 }
     | 'break' ';' { Ok(Stmt::Break) }
@@ -148,6 +152,7 @@ LoopStmt -> Result<Stmt, ()>:
 ```
 
 - `while` repeats its block while the condition is true.
+- `do { ... } while cond;` runs its block once first, then repeats while `cond` is true (requires a trailing `;`).
 - `loop` repeats its block until a `break`.
 - `for` gives the name `ID` to each element of the `Expr` in turn, then runs the block.
 - `break` leaves the loop. `continue` skips to the next pass.
@@ -175,7 +180,7 @@ for i in 0 .. 3 { f(i); }
 
 ### AST representation (2026-11-15)
 
-`Stmt::While(cond, body)`, `Stmt::Loop(body)`, `Stmt::For(name, span, iterable, body)`, `Stmt::Break` and `Stmt::Continue`.
+`Stmt::While(cond, body)`, `Stmt::DoWhile(body, cond)`, `Stmt::Loop(body)`, `Stmt::For(name, span, iterable, body)`, `Stmt::Break` and `Stmt::Continue`.
 
 - The body is the whole `Block`, wrapped as `Expr::Block`. The loop ignores the body's tail value.
 - The `for` variable is a `String`, like the name in `let`. The `Span` after it covers the whole loop. Name resolution uses it as the identity of the variable, in the same way as the span of `Let`.

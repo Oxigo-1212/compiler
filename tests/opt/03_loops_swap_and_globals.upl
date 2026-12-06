@@ -1,0 +1,30 @@
+static mut CALLS: int = 0;
+
+fn bump(step: int) -> int {
+    CALLS = CALLS + step;
+    CALLS
+}
+
+fn fib_and_count(n: int) -> int {
+    let mut a: int = 0;
+    let mut b: int = 1;
+    let mut i: int = 0;
+
+    while i < n {
+        let unused_step: int = i * 1 + 0;
+        let next: int = (a + b) + 0;
+        a, b = b, next;
+        let ignored1: int = bump(1);
+        i = i + (2 - 1);
+    }
+
+    let snapshot: int = CALLS;
+    let ignored2: int = bump(10);
+    print(snapshot);
+    print(CALLS);
+    a
+}
+
+fn main() {
+    print(fib_and_count(6));
+}

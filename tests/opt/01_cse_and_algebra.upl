@@ -1,0 +1,14 @@
+fn compute(a: int, b: int) -> int {
+    let scale: int = 2 * 3 + 4;
+    let p: int = (a + b) * 1 + 0;
+    let q: int = (b + a) * scale;
+    let dead: int = a * 0 + (b - b);
+    let mut temp: int = p + 99;
+    temp = p + q;
+    temp
+}
+
+fn main() {
+    print(compute(3, 4));
+    print(compute(10, -2));
+}

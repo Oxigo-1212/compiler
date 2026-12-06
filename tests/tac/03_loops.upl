@@ -1,0 +1,32 @@
+fn main() {
+    let mut sum: int = 0;
+    for i in 0 .. 10 {
+        if i % 2 == 0 {
+            continue;
+        }
+        if i > 7 {
+            break;
+        }
+        sum = sum + i;
+    }
+
+    let mut k: int = 3;
+    while k > 0 {
+        print(k);
+        k = k - 1;
+    }
+
+    do {
+        k = k + 1;
+        print(k);
+    } while k < 2;
+
+    loop {
+        if sum >= 20 {
+            break;
+        }
+        sum = sum + 1;
+    }
+
+    print(sum);
+}

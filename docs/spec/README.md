@@ -4,7 +4,7 @@ Purpose: index of the UPL frontend spec, and how its sections are laid out.
 
 Reader: developers of the UPL compiler frontend.
 
-Updated: 2026-11-25.
+Updated: 2026-12-06.
 
 The spec is ordered by the levels of the language, from tokens up to items. Each level contains the one below it, see [Levels of the language](../grammar.md#levels-of-the-language).
 
@@ -18,6 +18,10 @@ The spec is ordered by the levels of the language, from tokens up to items. Each
 | Types | [types.md](types.md) | Type |
 | Modules | [modules.md](modules.md) | Module layout, Paths, Visibility, Imports and exports |
 | Symbol table | [symbol-table.md](symbol-table.md) | Definition, Scopes inside a function body |
+| Type checking | [type-checking.md](type-checking.md) | Definition, Internal type representation, Outputs, Two-pass checking order, Checking rules |
+| TAC (IR) | [tac.md](tac.md) | Definition, Quadruple representation, Identifiers and retained types, Textual format, AST-to-TAC lowering rules, Optimization hooks |
+| Optimizer (TAC) | [optimizer.md](optimizer.md) | Definition, Constant folding and algebraic simplification, Local propagation and CSE, Control-flow simplification, Global liveness and DCE, Slot compaction |
+| Assembler (JVM) | [assembler.md](assembler.md) | Definition, Class file layout, Constant pool, Type descriptors and local slot mapping, TAC-to-JVM instruction lowering, Label backpatching, Operand stack management |
 
 Theory: [ast.md](ast.md) explains what the AST is (structure without notation, before meaning), with the example `a + b * c`. [sdt.md](sdt.md) explains how the grammar actions build the AST, and why that translation is S-attributed.
 
@@ -77,7 +81,7 @@ Each spec section is marked in the source with a comment `// @doc: <tag>` above 
 | `type` | [Type](types.md#type) |
 | `error-report` | [error-report](errors.md#error-report) |
 
-Error messages: [errors.md](errors.md) describes how lexer and parser errors are reported, from `src/error.rs`.
+Error messages: [errors.md](errors.md) describes how lexer, parser, AST-action, and name-resolution errors are reported, from `src/error.rs`.
 
 ## Drift check
 

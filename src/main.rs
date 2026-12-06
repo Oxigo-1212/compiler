@@ -120,6 +120,7 @@ fn main() {
             }
             let mut checker = typeck::TypeChecker::new(&resolver);
             checker.check(&tree);
+            checker.check_main(&tree);
             for e in &checker.errors {
                 CompileError::from_type(e, &lexer).report(&path, &input);
             }

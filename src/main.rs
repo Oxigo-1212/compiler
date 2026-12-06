@@ -3,6 +3,7 @@ mod ast_print;
 mod error;
 mod symbol;
 mod typeck;
+mod tac;
 
 use error::CompileError;
 
@@ -12,9 +13,10 @@ use lrpar::{lrpar_mod, Lexeme, Lexer, NonStreamingLexer};
 lrlex_mod!("specs/lexer.l");
 lrpar_mod!("specs/parser.y");
 
-const USAGE: &str = "usage: compiler <file.upl> [-o <output>] [--ast] [--tokens]
+const USAGE: &str = "usage: compiler <file.upl> [-o <output>] [--ast] [--tac] [--tokens]
   -o <output>  output file name (not used yet: no code generation)
   --ast        print the syntax tree
+  --tac        print the three-address code (TAC)
   --tokens     print the token stream instead of parsing";
 
 fn usage() -> ! {
@@ -30,12 +32,14 @@ fn main() {
     let mut path: Option<String> = None;
     let mut _output: Option<String> = None;
     let mut print_ast = false;
+    let mut print_tac = false;
     let mut print_tokens = false;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--ast" => print_ast = true,
+            "--tac" => print_tac = true,
             "--tokens" => print_tokens = true,
             "-o" => _output = Some(args.next().unwrap_or_else(|| usage())), // if there is missing input for the file compiler file.UPL than this will return the usage above.
             _ if arg.starts_with('-') => usage(),
@@ -93,6 +97,10 @@ fn main() {
             }
             if !checker.errors.is_empty() {
                 std::process::exit(1);
+            }
+            let tac_program = tac::TacGen::new(&resolver, &checker).generate(&tree);
+            if print_tac {
+                print!("{tac_program}");
             }
             // TODO: code generation; write the result to `_output` (default name undecided).
         }

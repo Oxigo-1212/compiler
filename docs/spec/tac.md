@@ -35,7 +35,7 @@ AST (src/ast.rs)
         └─▶ TypeChecker (src/typeck.rs) — local_types, item_types, fn_sigs, structs
               └─▶ TacGen (src/tac.rs)   — TacProgram (flat Vec<Quad> per function)
                     └─▶ [optional TAC optimizer]
-                          └─▶ Jasmin codegen (.j -> .class)
+                          └─▶ Direct JVM bytecode assembler (src/assembler.rs -> .class)
 ```
 
 TAC generation assumes both `Resolver` and `TypeChecker` succeeded with no errors.
@@ -306,7 +306,7 @@ L_end:
 #### Function returns
 
 - If a function has a non-`Void` return type and its body ends with a tail value `v`, `TacGen` emits `Return(Some(v))`.
-- If a function has return type `Void` and its last quad is not already `Return`, `TacGen` appends `Return(None)` so JVM codegen always ends `void` methods with a `return` instruction.
+- If a function has return type `Void` and its last quad is not already `Return`, `TacGen` appends `Return(None)` so the JVM assembler always ends `void` methods with a `return` instruction.
 
 #### `do ... while`
 
@@ -323,7 +323,7 @@ L_end:                       // break target
 
 ## Optimization hooks
 
-An optional optimization pass (`fn optimize(program: &mut TacProgram)`) runs on `TacFunction.quads` **before** Jasmin bytecode generation so the compiler can export both "TAC before optimization" and "TAC after optimization". The flat quadruple list directly supports:
+An optional optimization pass (`fn optimize(program: &mut TacProgram)`) runs on `TacFunction.quads` **before** JVM bytecode generation so the compiler can export both "TAC before optimization" and "TAC after optimization". The flat quadruple list directly supports:
 
 - **Constant folding and propagation:** Replace `t0 = 2 + 3` with `t0 = 5`, fold `ifFalse true goto L` (delete) and `ifFalse false goto L` (replace with `goto L`), and substitute known constant variables/temps within a basic block.
 - **Algebraic simplification:** `x + 0 -> x`, `x - 0 -> x`, `x * 1 -> x`, `x * 0 -> 0`, `!!b -> b`.
@@ -347,9 +347,9 @@ Tests for TAC generation must cover at least these cases:
 ## Design reasons
 
 - **Explicit `Quad { op, arg1, arg2, result }` struct.** Matches Dragon Book Section 6.2 directly, makes textual and tabular reporting trivial, and keeps TAC optimization passes uniform because every pass inspects one `Vec<Quad>`.
-- **Scope-unique names derived from `Resolver` identities.** Using declaration `Span`s and `DefId`s eliminates lexical scopes from TAC completely: optimization passes and Jasmin slot allocation never need to track block nesting.
-- **Retained type tables on `TacFunction`.** Carrying `var_types` and `temp_types` alongside `quads` gives Jasmin codegen the exact type of every operand (needed for JVM descriptors, stack slots, and `PrintStream.println` overloads) without querying the AST again.
-- **Symbolic labels (`LabelId`).** Targeting Jasmin (Option A) lets TAC optimizations delete or rewrite instructions freely without recomputing binary bytecode jump offsets.
+- **Scope-unique names derived from `Resolver` identities.** Using declaration `Span`s and `DefId`s eliminates lexical scopes from TAC completely: optimization passes and JVM local slot allocation never need to track block nesting.
+- **Retained type tables on `TacFunction`.** Carrying `var_types` and `temp_types` alongside `quads` gives bytecode generation the exact type of every operand (needed for JVM descriptors, stack slots, and `PrintStream.println` overloads) without querying the AST again.
+- **Symbolic labels (`LabelId`).** Separating TAC optimization from bytecode emission lets TAC optimizations delete or rewrite instructions freely; the assembler resolves binary jump offsets in a single backpatching pass afterward (see [JVM bytecode assembler](assembler.md#label-backpatching)).
 - **Lifting nested functions.** Because UPL nested functions do not capture outer locals, lifting them to top-level `TacFunction` entries reuses the exact same `Param`/`Call`/`Return` lowering as ordinary functions.
 
 Since: 2026-12-06

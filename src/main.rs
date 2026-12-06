@@ -4,6 +4,7 @@ mod error;
 mod symbol;
 mod typeck;
 mod tac;
+mod assembler;
 
 use error::CompileError;
 
@@ -14,7 +15,7 @@ lrlex_mod!("specs/lexer.l");
 lrpar_mod!("specs/parser.y");
 
 const USAGE: &str = "usage: compiler <file.upl> [-o <output>] [--ast] [--tac] [--tokens]
-  -o <output>  output file name (not used yet: no code generation)
+  -o <output>  output .class file path (default: <ClassName>.class)
   --ast        print the syntax tree
   --tac        print the three-address code (TAC)
   --tokens     print the token stream instead of parsing";
@@ -28,9 +29,39 @@ fn token_name(tok_id: u32) -> &'static str {
     parser_y::token_epp(cfgrammar::TIdx(tok_id)).unwrap_or("?")
 }
 
+fn resolve_output_target(input_path: &str, output: Option<&str>) -> (std::path::PathBuf, String) {
+    if let Some(out) = output {
+        let mut p = std::path::PathBuf::from(out);
+        if p.extension().and_then(|e| e.to_str()) != Some("class") {
+            p.set_extension("class");
+        }
+        let name = p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Main")
+            .to_string();
+        return (p, name);
+    }
+    let raw_stem = std::path::Path::new(input_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Main");
+    let mut name: String = raw_stem
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .collect();
+    if name.is_empty() {
+        name = "Main".to_string();
+    } else if name.as_bytes()[0].is_ascii_digit() {
+        name.insert_str(0, "Upl_");
+    }
+    (std::path::PathBuf::from(format!("{name}.class")), name)
+}
+
 fn main() {
     let mut path: Option<String> = None;
-    let mut _output: Option<String> = None;
+    let mut output: Option<String> = None;
     let mut print_ast = false;
     let mut print_tac = false;
     let mut print_tokens = false;
@@ -41,7 +72,7 @@ fn main() {
             "--ast" => print_ast = true,
             "--tac" => print_tac = true,
             "--tokens" => print_tokens = true,
-            "-o" => _output = Some(args.next().unwrap_or_else(|| usage())), // if there is missing input for the file compiler file.UPL than this will return the usage above.
+            "-o" => output = Some(args.next().unwrap_or_else(|| usage())), // if there is missing input for the file compiler file.UPL than this will return the usage above.
             _ if arg.starts_with('-') => usage(),
             _ if std::path::Path::new(&arg).extension() != Some("upl".as_ref()) => usage(),
             _ if path.is_none() => path = Some(arg),
@@ -99,7 +130,14 @@ fn main() {
             if print_tac {
                 print!("{tac_program}");
             }
-            // TODO: code generation; write the result to `_output` (default name undecided).
+            if output.is_some() || (!print_ast && !print_tac) {
+                let (out_path, class_name) = resolve_output_target(&path, output.as_deref());
+                let bytes = assembler::Assembler::assemble(&tac_program, &class_name);
+                if let Err(e) = std::fs::write(&out_path, bytes) {
+                    eprintln!("{}: {e}", out_path.display());
+                    std::process::exit(1);
+                }
+            }
         }
         Some(Err(err)) => {
             if let Some(compile_err) = err.into_compile_error() {

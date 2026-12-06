@@ -2,6 +2,7 @@ mod ast;
 mod ast_print;
 mod error;
 mod symbol;
+mod typeck;
 
 use error::CompileError;
 
@@ -83,6 +84,14 @@ fn main() {
                 CompileError::from_resolve(e, &lexer).report(&path, &input);
             }
             if !resolver.errors.is_empty() {
+                std::process::exit(1);
+            }
+            let mut checker = typeck::TypeChecker::new(&resolver);
+            checker.check(&tree);
+            for e in &checker.errors {
+                CompileError::from_type(e, &lexer).report(&path, &input);
+            }
+            if !checker.errors.is_empty() {
                 std::process::exit(1);
             }
             // TODO: code generation; write the result to `_output` (default name undecided).

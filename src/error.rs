@@ -2,7 +2,7 @@ use lrlex::DefaultLexerTypes;
 use lrpar::{LexError, LexParseError, Lexeme, NonStreamingLexer, Span};
 
 use crate::symbol::ResolveError;
-
+use crate::typeck::TypeError;
 // @doc: error-report
 /// An error found while compiling, stored as plain values so later passes
 /// can create one without going through lrpar.
@@ -11,6 +11,7 @@ pub enum CompileError {
     Parse { line: usize, col: usize, found: String },
     AST { line: usize, col: usize, message: String },
     Resolve { line: usize, col: usize, message: String },
+    Type { line: usize, col: usize, message: String },
 }
 
 pub enum ActionError {
@@ -77,6 +78,19 @@ impl CompileError {
         CompileError::Resolve { line, col, message }
     }
 
+    /// Converts a type-checking error by translating its `Span` to `(line, col)`.
+    pub fn from_type(
+        e: &TypeError,
+        lexer: &dyn NonStreamingLexer<DefaultLexerTypes<u32>>,
+    ) -> CompileError {
+        let ((line, col), _) = lexer.line_col(e.span);
+        CompileError::Type {
+            line,
+            col,
+            message: e.message.clone(),
+        }
+    }
+
     /// Prints the error in rustc style: message, location, source line, marker.
     pub fn report(&self, path: &str, input: &str) {
         let (line, col, message) = match self {
@@ -87,7 +101,8 @@ impl CompileError {
                 (*line, *col, format!("unexpected {found}"))
             }
             CompileError::AST { line, col, message }
-            | CompileError::Resolve { line, col, message } => (*line, *col, message.clone()),
+            | CompileError::Resolve { line, col, message }
+            | CompileError::Type { line, col, message } => (*line, *col, message.clone()),
         };
         let source = input.lines().nth(line - 1).unwrap_or("");
         let gutter = " ".repeat(line.to_string().len());

@@ -70,6 +70,7 @@ fn optimize_quads(
 
 // ---- Pass 1: Constant Folding, Algebraic Simplification, and Branch Folding ----
 
+/// Pass 1: folds constant ops, algebraic identities, self-assignments, and constant branches.
 fn fold_and_simplify(quads: &mut Vec<Quad>) -> bool {
     let mut changed = false;
     let mut out = Vec::with_capacity(quads.len());
@@ -191,6 +192,7 @@ fn subst_operand(slot: &mut Option<Operand>, env: &HashMap<Place, Operand>, chan
     }
 }
 
+/// Pass 2: performs basic-block constant/copy propagation and local CSE (including commutative ops).
 fn propagate_and_cse(quads: &mut [Quad], globals: &HashSet<String>) -> bool {
     let mut changed = false;
     let mut env: HashMap<Place, Operand> = HashMap::new();
@@ -276,6 +278,7 @@ fn propagate_and_cse(quads: &mut [Quad], globals: &HashSet<String>) -> bool {
 
 // ---- Pass 3: Jump Threading, Fallthrough Removal, Reachability, and Label Stripping ----
 
+/// Pass 3: threads jump/label chains, drops fallthrough jumps and unreachable code, and strips unused labels.
 fn simplify_cfg(quads: &mut Vec<Quad>) -> bool {
     let mut changed = false;
 
@@ -398,6 +401,7 @@ fn build_label_positions(quads: &[Quad]) -> HashMap<LabelId, usize> {
     map
 }
 
+/// Returns the CFG successor quad indices of instruction `i`.
 fn successors(quads: &[Quad], i: usize, label_pos: &HashMap<LabelId, usize>) -> Vec<usize> {
     let mut out = Vec::with_capacity(2);
     let next = (i + 1 < quads.len()).then_some(i + 1);
@@ -431,6 +435,7 @@ fn successors(quads: &[Quad], i: usize, label_pos: &HashMap<LabelId, usize>) -> 
 
 // ---- Pass 4: Global Backward Liveness Analysis & Dead Code Elimination (Dragon Book §9.2) ----
 
+/// Returns `true` if `q` has no observable side effects and cannot trap at runtime.
 fn is_pure(q: &Quad) -> bool {
     match q.op {
         TacOp::Assign | TacOp::Neg | TacOp::Not
@@ -442,6 +447,7 @@ fn is_pure(q: &Quad) -> bool {
     }
 }
 
+/// Pass 4: solves backward liveness on the instruction CFG and deletes dead pure stores and unused call targets.
 fn liveness_dce(quads: &mut Vec<Quad>, globals: &HashSet<String>) -> bool {
     let n = quads.len();
     if n == 0 {
@@ -514,6 +520,7 @@ fn liveness_dce(quads: &mut Vec<Quad>, globals: &HashSet<String>) -> bool {
 
 // ---- Post-pass: Temp Renumbering & Dead Local Pruning ----
 
+/// Post-pass: renumbers surviving temps densely (`0..k`) and prunes unreferenced non-parameter locals.
 fn compact_slots(
     quads: &mut [Quad],
     temp_types: &mut Vec<Ty>,

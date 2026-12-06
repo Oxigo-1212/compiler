@@ -120,6 +120,7 @@ impl<'a> TypeChecker<'a> {
 
     // ---- Pass 1: collect signatures and item types ----
 
+    /// Pass 1: registers struct shells, fields, function/method signatures, and module variable types.
     fn collect_items(&mut self, items: &[ItemKind]) {
         // 1a: struct shells first so structs and impls can appear in any order.
         for item in items {
@@ -179,6 +180,7 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    /// Records a module-level `let`/`const`/`static` variable's type and mutability.
     fn collect_global(&mut self, l: &Let, is_mut: bool) {
         if let Some(&id) = self.resolver.def_by_span.get(&l.span) {
             self.current_span = l.span;
@@ -188,6 +190,7 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    /// Lowers a function or method header into an internal `FnSig`.
     fn build_fn_sig(&mut self, func: &Function, impl_struct: Option<DefId>) -> FnSig {
         let prev = std::mem::replace(&mut self.current_span, func.span);
         let self_struct = matches!(func.self_param, SelfParam::Value(_)).then_some(impl_struct).flatten();
@@ -201,6 +204,7 @@ impl<'a> TypeChecker<'a> {
         FnSig { self_struct, params, ret }
     }
 
+    /// Converts a syntax-level AST `Type` into an internal `Ty`, checking struct names and array sizes.
     fn lower_type(&mut self, ty: &Type) -> Ty {
         match ty {
             Type::Int32 => Ty::Int,
@@ -229,6 +233,7 @@ impl<'a> TypeChecker<'a> {
 
     // ---- Pass 2: check items, functions, blocks, and statements ----
 
+    /// Pass 2: checks the body or initializer of a top-level (or nested) item.
     fn check_item(&mut self, item: &ItemKind) {
         match item {
             ItemKind::Function(v) => {
@@ -259,6 +264,7 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    /// Type-checks a function/method body against its declared parameters and return type.
     fn check_function(&mut self, func: &Function, sig: FnSig) {
         let prev_ret = self.current_ret.replace(sig.ret.clone());
         let prev_loop = std::mem::replace(&mut self.loop_depth, 0);
@@ -288,6 +294,7 @@ impl<'a> TypeChecker<'a> {
         self.current_span = prev_span;
     }
 
+    /// Checks statements in `block` (hoisting nested `fn` signatures first) and returns its tail type.
     fn check_block(&mut self, block: &Block, expect: Expect<'_>) -> Ty {
         for stmt in &block.stmts {
             if let Stmt::Item(ItemKind::Function(v)) = stmt {
@@ -374,6 +381,7 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    /// Checks an assignment target (`x`, `obj.field`, `arr[i]`), enforcing mutability and returning its type.
     fn check_place(&mut self, expr: &Expr, allow_self: bool) -> Ty {
         match expr {
             Expr::Path(path) => match self.resolver.results.get(&path.pos).copied() {
@@ -418,6 +426,7 @@ impl<'a> TypeChecker<'a> {
 
     // ---- Pass 2: check expressions ----
 
+    /// Infers or checks the type of an expression under expected-type context `expect`.
     fn check_expr(&mut self, expr: &Expr, expect: Expect<'_>) -> Ty {
         match expr {
             Expr::Lit(Literal::Int(raw)) => {
@@ -543,6 +552,7 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    /// Checks a method call, built-in `print(...)`, or free/nested function call.
     fn check_call(&mut self, callee: &Expr, args: &[Expr]) -> Ty {
         if let Expr::Field(base, method) = callee {
             let base_ty = self.check_expr(base, Expect::AnyValue);
@@ -612,6 +622,7 @@ impl<'a> TypeChecker<'a> {
         Ty::Err
     }
 
+    /// Checks an anonymous struct literal `.{ f: v, ... }` against the expected struct type from context.
     fn check_field_inits(&mut self, inits: &[crate::ast::FieldInit], expect: Expect<'_>) -> Ty {
         let Expect::Type(Ty::Struct(id)) = expect else {
             if !matches!(expect, Expect::Type(Ty::Err)) {
@@ -689,6 +700,7 @@ impl<'a> TypeChecker<'a> {
         if lt == Ty::Err || rt == Ty::Err { Ty::Err } else { out_ty }
     }
 
+    /// Unifies two branch types (`if`/`else`), propagating `Ty::Err` and letting `Ty::Never` coerce.
     fn unify(&mut self, a: Ty, b: Ty, span: Span) -> Ty {
         match (&a, &b) {
             (Ty::Err, _) | (_, Ty::Err) => Ty::Err,
@@ -702,6 +714,7 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    /// Returns `true` if `a` and `b` are equal or compatible via `Ty::Err` / `Ty::Never`.
     fn types_match(a: &Ty, b: &Ty) -> bool {
         if a == b || matches!(a, Ty::Err | Ty::Never) || matches!(b, Ty::Err | Ty::Never) {
             return true;

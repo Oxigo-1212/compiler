@@ -1,0 +1,22 @@
+fn bad_params(a: int, a: int) -> int {
+    a
+}
+
+fn main() {
+    // Undeclared variable used before declaration
+    let y: int = unknown_var + 1;
+
+    // Duplicate declaration in the same scope
+    let x: int = 10;
+    let x: int = 20;
+
+    // Shadowing in an inner block is allowed, but inner_only leaves scope after `}`
+    {
+        let x: int = 30;
+        let inner_only: int = x;
+        print(inner_only);
+    }
+
+    // Out-of-scope variable
+    print(inner_only);
+}

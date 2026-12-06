@@ -31,6 +31,8 @@ fn token_name(tok_id: u32) -> &'static str {
     parser_y::token_epp(cfgrammar::TIdx(tok_id)).unwrap_or("?")
 }
 
+/// Derives the `.class` output path and valid JVM class name from `-o` or the `.upl` filename stem
+/// (prefixing `Upl_` when the stem starts with a digit).
 fn resolve_output_target(input_path: &str, output: Option<&str>) -> (std::path::PathBuf, String) {
     if let Some(out) = output {
         let mut p = std::path::PathBuf::from(out);

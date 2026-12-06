@@ -1,0 +1,32 @@
+fn crunch(n: int) -> int {
+    let mut acc: int = 1;
+    let mut i: int = 1;
+
+    while i <= n {
+        let trace: bool = false;
+        let base: int = (acc + i) * 1 + 0;
+        let dup1: int = (i + acc) / 7;
+        let dup2: int = (acc + i) / 7;
+        let dup3: int = (i + acc) % 13;
+        let dup4: int = (acc + i) % 13;
+
+        // Dead computations with non-zero constant divisors (eliminated by liveness DCE)
+        let dead1: int = (base + 11) / 3 + (base + 17) / 5;
+        let dead2: int = (base + 19) % 7 + (base + 23) % 11;
+        let dead3: int = dead1 * dead2 + (i - i);
+
+        if trace {
+            print(dead3);
+        }
+
+        let scale: int = 2 * 3 + 4;
+        acc = (base + dup1 + dup2 + dup3 + dup4 + scale) % 1000003;
+        i = i + (2 - 1);
+    }
+
+    acc
+}
+
+fn main() {
+    print(crunch(20000000));
+}

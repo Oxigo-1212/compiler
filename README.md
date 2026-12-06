@@ -132,16 +132,6 @@ javap -c -p out/CseDemo.class   # bytecode disassembly
 javap -v -p out/CseDemo.class   # constant pool, max_stack, max_locals
 ```
 
-### Run pre-generated samples
-
-```bash
-java -cp samples Upl_01_expr_and_swap
-java -cp samples Upl_02_scopes_and_if
-java -cp samples Upl_03_loops
-java -cp samples Upl_04_functions_and_globals
-java -cp samples Upl_05_optimizable
-```
-
 ---
 
 ## Running Tests
@@ -181,9 +171,9 @@ compiler/
 │   ├── assembler.rs      # Direct binary JVM .class assembler (JVMS v49.0)
 │   └── main.rs           # CLI driver
 ├── tests/
+│   ├── errors/           # Semantic error test cases (scope, duplicate, type, mutability)
 │   ├── tac/              # End-to-end UPL programs covering language features
 │   └── opt/              # Non-trivial before/after optimization test programs
-├── samples/              # Pre-generated sample .tac and .class files
 └── docs/
     ├── grammar.md        # Language grammar overview
     └── spec/             # Stage-by-stage technical specifications (see docs/spec/README.md)

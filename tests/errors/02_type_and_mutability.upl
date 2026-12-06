@@ -1,0 +1,35 @@
+fn add(a: int, b: int) -> int {
+    a + b
+}
+
+fn main() {
+    // Initialization type mismatch
+    let count: int = true;
+
+    // Assignment to immutable variable
+    let fixed: int = 5;
+    fixed = 6;
+
+    // Assignment type mismatch
+    let mut flag: bool = false;
+    flag = 42;
+
+    // Arithmetic and comparison type mismatches
+    let bad_sum: int = 1 + true;
+    let bad_cmp: bool = 10 > false;
+
+    // Non-bool conditions in if / while / do ... while
+    if 123 {
+        print(1);
+    }
+    while 456 {
+        break;
+    }
+    do {
+        break;
+    } while 789;
+
+    // Wrong argument type and count in call
+    let r1: int = add(1, false);
+    let r2: int = add(1);
+}

@@ -26,7 +26,6 @@ pub enum Namespace {
 
 #[derive(Debug)]
 pub struct Def {
-    pub id: DefId,
     pub def_kind: DefKind,
     pub span: Span,
 }
@@ -110,7 +109,7 @@ impl Resolver {
     /// Allocates a new `DefId` in `defs` and returns its index.
     fn alloc_def(&mut self, def_kind: DefKind, span: Span) -> DefId {
         let id = self.defs.len();
-        self.defs.push(Def { id, def_kind, span });
+        self.defs.push(Def { def_kind, span });
         self.def_by_span.insert(span, id);
         id
     }

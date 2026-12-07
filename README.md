@@ -1,14 +1,15 @@
 # UPL Compiler
 
-A compiler for the **UPL** programming language written in Rust, targeting the Java Virtual Machine (JVM) via direct binary `.class` generation (JVMS version 49.0 / Java 5.0 — no Jasmin or external assembler required).
+A compiler for the **UPL** programming language written in Rust, targeting the Java Virtual Machine (JVM) via Jasmin assembly (`.j`) assembled to `.class` bytecode with `tools/jasmin.jar`.
 
 ```text
 source (.upl)
   └─▶ Lexer & LR(1) Parser (grmtools) ──▶ AST
         └─▶ Symbol Resolver ──▶ Type Checker
-              └─▶ TAC Generator (Quadruples)
+              └─▶ TAC Generator (Quadruples) ──▶ <stem>.tac
                     └─▶ [optional: -O / --opt TAC Optimizer]
-                          └─▶ Direct JVM Bytecode Assembler ──▶ .class ──▶ java
+                          └─▶ Jasmin Emitter & Assembler ──▶ <stem>.j, <stem>.class ──▶ java
+  (every run also writes structured UTF-8 JSON to <stem>.log)
 ```
 
 ---
@@ -16,7 +17,7 @@ source (.upl)
 ## Prerequisites
 
 - **Rust toolchain** (Edition 2024 — Rust 1.85+ with `cargo`): install via [rustup.rs](https://rustup.rs/)
-- **Java (JDK 8+)** — `java` to execute compiled `.class` files (and `javap` if you want to inspect disassembled JVM bytecode)
+- **Java (JDK 8+)** — `java` to run `tools/jasmin.jar` during compilation and execute compiled `.class` files (`javap` is optional for bytecode inspection)
 
 Verify both are installed:
 
@@ -25,6 +26,8 @@ rustc --version
 cargo --version
 java -version
 ```
+
+The compiler locates `tools/jasmin.jar` automatically; set the `JASMIN_JAR` environment variable to override its path.
 
 ---
 
@@ -54,26 +57,44 @@ cargo install --path .
 ## Usage & CLI Options
 
 ```text
-compiler <file.upl> [-o <output>] [-O|--opt] [--ast] [--tac] [--tokens]
+compiler <file.upl> [-o <output>] [-O|--opt] [--ast] [--tac] [--jasmin] [--tokens]
 ```
 
 *(When invoking through Cargo, separate Cargo flags from compiler flags with `--`: `cargo run -- <args>`.)*
 
-> **Note:** Input source files must have the `.upl` extension.
+> **Note:** Input source files must have the `.upl` extension. Compilation runs non-interactively and exits with code `0` on success or `1` on failure.
 
 ### Options
 
 | Flag | Description |
-|:---|:---|
-| `-o <output>` | Write the compiled JVM bytecode to `<output>` (`.class` is appended if omitted). The JVM class name is taken from the output file stem (e.g., `-o out/Demo.class` defines class `Demo`). Parent directories must already exist. |
-| `-O`, `--opt` | Run the TAC optimizer (constant folding, algebraic simplification, local copy/constant propagation, local CSE, CFG cleanup, global liveness DCE, and slot compaction) before printing TAC or assembling `.class`. |
-| `--ast` | Print the parsed Abstract Syntax Tree (AST). Skips `.class` emission unless `-o` is also passed. |
-| `--tac` | Print the Three-Address Code (TAC) quadruple IR. Combine with `--opt` / `-O` to print optimized TAC. Skips `.class` emission unless `-o` is also passed. |
+| :--- | :--- |
+| `-o <output>` | Write the compiled JVM bytecode to `<output>` (`.class` is appended if omitted). The JVM class name is taken from the output file stem (for example, `-o out/Demo.class` defines class `Demo`). Parent directories must already exist. |
+| `-O`, `--opt` | Run the TAC optimizer (constant folding, algebraic simplification, local copy/constant propagation, local CSE, CFG cleanup, global liveness DCE, and slot compaction) before emitting `.tac`, `.j`, `.log`, or `.class`. |
+| `--ast` | Print the parsed Abstract Syntax Tree (AST) to stdout. Skips `.j`/`.class` emission unless `-o` is also passed. |
+| `--tac` | Print the Three-Address Code (TAC) quadruple IR to stdout. Combine with `--opt` / `-O` to print optimized TAC. Skips `.j`/`.class` emission unless `-o` is also passed. |
+| `--jasmin` | Print the generated Jasmin assembly (`.j`) to stdout. Skips `.class` assembly unless `-o` is also passed. |
 | `--tokens` | Lex the source file and print the token stream, then exit without parsing or compiling. |
 
-### Default `.class` naming (when `-o` is omitted)
+### Default Output Files
 
-When neither `--ast`, `--tac`, nor `--tokens` is given, the compiler writes `<ClassName>.class` in the current working directory. `<ClassName>` is derived from the input filename stem (non-alphanumeric characters become `_`, and names starting with a digit are prefixed with `Upl_` so they are valid JVM class names — for example, `tests/tac/01_expr_and_swap.upl` produces `Upl_01_expr_and_swap.class`).
+Running `compiler <path>/<stem>.upl` generates output files in the **same directory as the input source file**:
+
+| Output file | Description | When generated |
+| :--- | :--- | :--- |
+| `<stem>.log` | Compilation log in UTF-8 JSON format | Always (both success and failure) |
+| `<stem>.tac` | Three-Address Code (TAC) text | Only when semantic analysis and TAC generation succeed |
+| `<stem>.j` | Jasmin assembly code | Only when bytecode emission runs and succeeds |
+| `<stem>.class` | JVM bytecode | Only when Jasmin assembly succeeds |
+
+The JVM class name is derived from `<stem>` (non-alphanumeric characters become `_`, and names starting with a digit are prefixed with `Upl_` so they are valid JVM class names—for example, `test01.upl` produces class `test01`, while `01_expr_and_swap.upl` produces `Upl_01_expr_and_swap`).
+
+### Compilation Log Format (`.log`)
+
+Every compilation writes valid UTF-8 JSON with five top-level fields: `source`, `status` (`"success"` or `"failed"`), `errors`, `symbols`, and `tac`.
+
+- **Errors:** Each entry has `code` (`LEX`, `SYN`, `AST`, `SEM`, `TAC`, `JVM`, `OPT`, or `OTH`), 1-based `line` (or `null` when unavailable), and `message`.
+- **Symbols:** Array of `{"id", "name", "type", "scope", "line"}` entries preserved even when semantic analysis fails, or `null` if compilation failed before name resolution.
+- **TAC:** Array of four-element quadruples `[op, arg1, arg2, result]`, or `null` if TAC was not generated.
 
 ---
 
@@ -82,11 +103,11 @@ When neither `--ast`, `--tac`, nor `--tokens` is given, the compiler writes `<Cl
 ### Compile and run a `.upl` program on the JVM
 
 ```bash
-# 1. Compile to a .class file (default name in current directory)
+# 1. Compile with default outputs in the input file's directory
 cargo run -- tests/tac/01_expr_and_swap.upl
-java Upl_01_expr_and_swap
+java -cp tests/tac Upl_01_expr_and_swap
 
-# 2. Compile to a custom path and class name
+# 2. Compile to a custom .class path and class name
 mkdir -p out
 cargo run -- tests/tac/04_functions_and_globals.upl -o out/FuncsDemo.class
 java -cp out FuncsDemo
@@ -96,7 +117,7 @@ cargo run -- tests/opt/01_cse_and_algebra.upl --opt -o out/CseDemo.class
 java -cp out CseDemo
 ```
 
-### Inspect compiler stages (`--tokens`, `--ast`, `--tac`, `--opt`)
+### Inspect compiler stages (`--tokens`, `--ast`, `--tac`, `--jasmin`, `--opt`)
 
 ```bash
 # Token stream
@@ -105,24 +126,16 @@ cargo run -- tests/tac/01_expr_and_swap.upl --tokens
 # Abstract Syntax Tree
 cargo run -- tests/tac/01_expr_and_swap.upl --ast
 
-# Three-Address Code (unoptimized)
+# Three-Address Code (unoptimized vs. optimized)
 cargo run -- tests/opt/01_cse_and_algebra.upl --tac
-
-# Three-Address Code (optimized)
 cargo run -- tests/opt/01_cse_and_algebra.upl --tac --opt
+
+# Jasmin assembly
+cargo run -- tests/tac/01_expr_and_swap.upl --jasmin
 
 # Side-by-side TAC diff (before vs. after optimization)
 diff -u <(cargo run -q -- tests/opt/01_cse_and_algebra.upl --tac) \
         <(cargo run -q -- tests/opt/01_cse_and_algebra.upl --tac --opt)
-```
-
-### Emit both `.tac` and `.class` together
-
-Passing `-o` alongside `--tac` writes the `.class` file while printing TAC to stdout:
-
-```bash
-cargo run -q -- tests/tac/03_loops.upl --tac -o out/Loops.class > out/Loops.tac
-java -cp out Loops
 ```
 
 ### Inspect generated JVM bytecode
@@ -136,17 +149,19 @@ javap -v -p out/CseDemo.class   # constant pool, max_stack, max_locals
 
 ## Running Tests
 
-The test suite runs semantic analysis, TAC generation, TAC optimization, and end-to-end JVM execution tests (requires `java` on `PATH`):
+The test suite covers error classification, JSON log serialization, semantic analysis, TAC generation, TAC optimization, and end-to-end Jasmin/JVM execution (requires `java` on `PATH`):
 
 ```bash
 # Run all tests
 cargo test
 
-# Run tests for a specific compiler stage
-cargo test typeck::tests
-cargo test tac::tests
-cargo test opt::tests
-cargo test assembler::tests
+# Run tests for a specific module
+cargo test tests::error
+cargo test tests::log
+cargo test tests::typeck
+cargo test tests::tac
+cargo test tests::opt
+cargo test tests::jasmin
 ```
 
 ---
@@ -156,6 +171,8 @@ cargo test assembler::tests
 ```text
 compiler/
 ├── Cargo.toml            # Package metadata and grmtools (lrlex/lrpar/cfgrammar) deps
+├── tools/
+│   └── jasmin.jar        # Jasmin assembler invoked to build .class files
 ├── src/
 │   ├── build.rs          # Build script compiling lexer.l and parser.y
 │   ├── specs/
@@ -163,13 +180,15 @@ compiler/
 │   │   └── parser.y      # LR(1) grammar and AST construction actions
 │   ├── ast.rs            # AST node definitions
 │   ├── ast_print.rs      # Tree printer (--ast)
-│   ├── error.rs          # Multi-stage error formatting with source spans
-│   ├── symbol.rs         # Symbol table and name/scope resolution
-│   ├── typeck.rs         # Two-pass type checker and main() validator
-│   ├── tac.rs            # Dragon Book §6.2 quadruple TAC generator & printer
+│   ├── error.rs          # Classified error model (LEX..OTH) and stderr reporter
+│   ├── log.rs            # UTF-8 JSON compilation log writer (.log)
+│   ├── symbol/           # Unified SymbolId table and lexical scope resolver
+│   ├── typeck/           # Two-pass type checker and main() validator
+│   ├── tac/              # Dragon Book §6.2 quadruple TAC generator and formatter
 │   ├── opt.rs            # Fixed-point TAC optimizer (-O / --opt)
-│   ├── assembler.rs      # Direct binary JVM .class assembler (JVMS v49.0)
-│   └── main.rs           # CLI driver
+│   ├── jasmin/           # Jasmin assembly emitter (.j) and .class driver
+│   ├── tests/            # Unit and integration tests (error, log, typeck, tac, opt, jasmin)
+│   └── main.rs           # Single-exit CLI driver
 ├── tests/
 │   ├── errors/           # Semantic error test cases (scope, duplicate, type, mutability)
 │   ├── tac/              # End-to-end UPL programs covering language features

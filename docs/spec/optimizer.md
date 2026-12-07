@@ -6,7 +6,7 @@ Reader: developers of the UPL compiler.
 
 Updated: 2026-12-07.
 
-This page has no `@doc:` tag of its own. Optimization runs between TAC generation ([tac.md](tac.md)) and backend code generation (`src/llvm/`). It mutates `TacProgram` in place, preserving observable runtime behavior while reducing instruction count and local variable slots.
+This page has no `@doc:` tag of its own. Optimization runs between TAC generation ([tac.md](tac.md)) and Jasmin bytecode generation ([jasmin.md](jasmin.md)). It mutates `TacProgram` in place, preserving observable runtime behavior while reducing instruction count and local variable slots.
 
 Sections:
 
@@ -35,7 +35,7 @@ AST (src/ast.rs)
         └─▶ TypeChecker (src/typeck/)
               └─▶ TacGen (src/tac/)
                     └─▶ opt::optimize (src/opt.rs)
-                          └─▶ LLVM backend (src/llvm/) ──▶ native executable
+                          └─▶ Jasmin backend (src/jasmin/) ──▶ <ClassName>.j, <ClassName>.class
 ```
 
 ### Fixed-point driver
@@ -186,7 +186,7 @@ After convergence, each instruction `i` is filtered as follows:
 
 ## Post-pass: Slot compaction
 
-Once the fixed-point loop terminates, `compact_slots` shrinks the metadata consumed by the assembler ([assembler.md](assembler.md#type-descriptors-and-local-slot-mapping)):
+Once the fixed-point loop terminates, `compact_slots` shrinks the metadata consumed by the Jasmin backend ([jasmin.md](jasmin.md#type-descriptors-and-local-slot-mapping)):
 
 1. Collect all surviving `TempId`s in sorted order (`BTreeSet`) and remap them densely to `0..k`, rebuilding `temp_types` in the same order.
 2. For functions, prune `var_types` to retain only parameters (`func.params`) and locals actually referenced in the surviving quads. Parameters are always preserved so JVM method descriptors and caller argument passing stay intact.

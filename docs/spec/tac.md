@@ -35,7 +35,7 @@ AST (src/ast.rs)
         └─▶ TypeChecker (src/typeck/) — sym_types, sym_mut, fn_sigs
               └─▶ TacGen (src/tac/)   — TacProgram (flat Vec<Quad> per function)
                     └─▶ [optional TAC optimizer (src/opt.rs)]
-                          └─▶ Backend codegen (src/llvm/)
+                          └─▶ Jasmin backend (src/jasmin/) ──▶ <ClassName>.j, <ClassName>.class
 ```
 
 TAC generation assumes both `Resolver` and `TypeChecker` succeeded with no errors.
@@ -351,7 +351,7 @@ Tests for TAC generation must cover at least these cases:
 - **Explicit `Quad { op, arg1, arg2, result }` struct.** Matches Dragon Book Section 6.2 directly, makes textual and tabular reporting trivial, and keeps TAC optimization passes uniform because every pass inspects one `Vec<Quad>`.
 - **Scope-unique names derived from `Resolver` identities.** Keying every local, global, and nested function by its `SymbolId` eliminates lexical scopes from TAC completely: optimization passes and backend slot allocation never need to track block nesting.
 - **Retained type tables on `TacFunction`.** Carrying `var_types` and `temp_types` alongside `quads` gives bytecode generation the exact type of every operand (needed for JVM descriptors, stack slots, and `PrintStream.println` overloads) without querying the AST again.
-- **Symbolic labels (`LabelId`).** Separating TAC optimization from bytecode emission lets TAC optimizations delete or rewrite instructions freely; the assembler resolves binary jump offsets in a single backpatching pass afterward (see [JVM bytecode assembler](assembler.md#label-backpatching)).
+- **Symbolic labels (`LabelId`).** Separating TAC optimization from bytecode emission lets TAC optimizations delete or rewrite instructions freely; the Jasmin backend emits symbolic labels directly and `jasmin.jar` resolves jump offsets during assembly (see [Jasmin backend](jasmin.md#basic-block-decoding)).
 - **Lifting nested functions.** Because UPL nested functions do not capture outer locals, lifting them to top-level `TacFunction` entries reuses the exact same `Param`/`Call`/`Return` lowering as ordinary functions.
 
 Since: 2026-12-06

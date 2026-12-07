@@ -1,13 +1,19 @@
 mod ast;
 mod ast_print;
 mod error;
+mod log;
 mod symbol;
 mod typeck;
 mod tac;
-mod assembler;
+mod jasmin;
 mod opt;
+#[cfg(test)]
+mod tests;
+
+use std::path::{Path, PathBuf};
 
 use error::CompileError;
+use log::CompileLog;
 
 use lrlex::{lrlex_mod, DefaultLexeme};
 use lrpar::{lrpar_mod, Lexeme, Lexer, NonStreamingLexer};
@@ -15,15 +21,34 @@ use lrpar::{lrpar_mod, Lexeme, Lexer, NonStreamingLexer};
 lrlex_mod!("specs/lexer.l");
 lrpar_mod!("specs/parser.y");
 
-const USAGE: &str = "usage: compiler <file.upl> [-o <output>] [-O|--opt] [--ast] [--tac] [--tokens]
-  -o <output>  output .class file path (default: <ClassName>.class)
+const USAGE: &str = "usage: compiler <file.upl> [-o <output>] [-O|--opt] [--ast] [--tac] [--jasmin] [--tokens]
+  -o <output>  output .class file path (default: <input_dir>/<ClassName>.class; also writes <ClassName>.j)
   -O, --opt    optimize TAC before printing/assembling
   --ast        print the syntax tree
   --tac        print the three-address code (TAC)
+  --jasmin     print the generated Jasmin assembly (.j)
   --tokens     print the token stream instead of parsing";
 
+struct CliOptions {
+    input_path: PathBuf,
+    output: Option<PathBuf>,
+    print_ast: bool,
+    print_tac: bool,
+    print_jasmin: bool,
+    print_tokens: bool,
+    optimize: bool,
+}
+
+struct OutputPaths {
+    source_name: String,
+    class_name: String,
+    log_path: PathBuf,
+    tac_path: PathBuf,
+    out_path: PathBuf,
+}
+
 fn usage() -> ! {
-    eprintln!("{USAGE}"); // print the USAGE message for miss input.
+    eprintln!("{USAGE}");
     std::process::exit(1);
 }
 
@@ -31,26 +56,7 @@ fn token_name(tok_id: u32) -> &'static str {
     parser_y::token_epp(cfgrammar::TIdx(tok_id)).unwrap_or("?")
 }
 
-/// Derives the `.class` output path and valid JVM class name from `-o` or the `.upl` filename stem
-/// (prefixing `Upl_` when the stem starts with a digit).
-fn resolve_output_target(input_path: &str, output: Option<&str>) -> (std::path::PathBuf, String) {
-    if let Some(out) = output {
-        let mut p = std::path::PathBuf::from(out);
-        if p.extension().and_then(|e| e.to_str()) != Some("class") {
-            p.set_extension("class");
-        }
-        let name = p
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Main")
-            .to_string();
-        return (p, name);
-    }
-    let raw_stem = std::path::Path::new(input_path)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("Main");
+fn sanitize_class_name(raw_stem: &str) -> String {
     let mut name: String = raw_stem
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
@@ -60,14 +66,47 @@ fn resolve_output_target(input_path: &str, output: Option<&str>) -> (std::path::
     } else if name.as_bytes()[0].is_ascii_digit() {
         name.insert_str(0, "Upl_");
     }
-    (std::path::PathBuf::from(format!("{name}.class")), name)
+    name
 }
 
-fn main() {
-    let mut path: Option<String> = None;
-    let mut output: Option<String> = None;
+/// Derives `<stem>.log`, `<stem>.tac`, the JVM class name, and the `.class` output path
+/// in the same directory as `input_path` (unless `-o` overrides the output path).
+fn resolve_output_paths(input_path: &Path, output: Option<&Path>) -> OutputPaths {
+    let source_name = input_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("input.upl")
+        .to_string();
+    let log_path = input_path.with_extension("log");
+    let tac_path = input_path.with_extension("tac");
+
+    let (out_path, class_name) = match output {
+        Some(out) => {
+            let mut p = out.to_path_buf();
+            if p.extension().and_then(|e| e.to_str()) != Some("class") {
+                p.set_extension("class");
+            }
+            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("Main");
+            let class_name = sanitize_class_name(stem);
+            (p, class_name)
+        }
+        None => {
+            let stem = input_path.file_stem().and_then(|s| s.to_str()).unwrap_or("Main");
+            let class_name = sanitize_class_name(stem);
+            let dir = input_path.parent().unwrap_or_else(|| Path::new(""));
+            (dir.join(format!("{class_name}.class")), class_name)
+        }
+    };
+
+    OutputPaths { source_name, class_name, log_path, tac_path, out_path }
+}
+
+fn parse_args() -> CliOptions {
+    let mut input_path: Option<PathBuf> = None;
+    let mut output: Option<PathBuf> = None;
     let mut print_ast = false;
     let mut print_tac = false;
+    let mut print_jasmin = false;
     let mut print_tokens = false;
     let mut optimize = false;
 
@@ -76,86 +115,168 @@ fn main() {
         match arg.as_str() {
             "--ast" => print_ast = true,
             "--tac" => print_tac = true,
+            "--jasmin" => print_jasmin = true,
             "--tokens" => print_tokens = true,
             "-O" | "--opt" => optimize = true,
-            "-o" => output = Some(args.next().unwrap_or_else(|| usage())), // if there is missing input for the file compiler file.UPL than this will return the usage above.
+            "-o" => output = Some(PathBuf::from(args.next().unwrap_or_else(|| usage()))),
             _ if arg.starts_with('-') => usage(),
-            _ if std::path::Path::new(&arg).extension() != Some("upl".as_ref()) => usage(),
-            _ if path.is_none() => path = Some(arg),
-            _ => usage(), // a second source file
+            _ if Path::new(&arg).extension() != Some("upl".as_ref()) => usage(),
+            _ if input_path.is_none() => input_path = Some(PathBuf::from(arg)),
+            _ => usage(),
         }
     }
-    let path = path.unwrap_or_else(|| usage());
-    let input = std::fs::read_to_string(&path).unwrap_or_else(|e| {
-        eprintln!("{path}: {e}");
-        std::process::exit(1);
-    });
-    let lexerdef = lexer_l::lexerdef();
 
-    if print_tokens {
+    CliOptions {
+        input_path: input_path.unwrap_or_else(|| usage()),
+        output,
+        print_ast,
+        print_tac,
+        print_jasmin,
+        print_tokens,
+        optimize,
+    }
+}
+
+/// Executes all compilation phases and returns the structured `CompileLog` plus
+/// the loaded source text (empty if the file could not be read).
+fn run_pipeline(opts: &CliOptions, paths: &OutputPaths) -> (CompileLog, String) {
+    let input = match std::fs::read_to_string(&opts.input_path) {
+        Ok(text) => text,
+        Err(e) => {
+            let err = CompileError::other(format!("{}: {e}", opts.input_path.display()));
+            return (CompileLog::failed(paths.source_name.clone(), vec![err], None, None), String::new());
+        }
+    };
+
+    let lexerdef = lexer_l::lexerdef();
+    let lexer = lexerdef.lexer(&input);
+    let (result, errs) = parser_y::parse(&lexer);
+
+    let mut errors: Vec<CompileError> = errs
+        .iter()
+        .map(|e| CompileError::from_lrpar(e, &lexer, &input))
+        .collect();
+
+    if !errors.is_empty() {
+        return (CompileLog::failed(paths.source_name.clone(), errors, None, None), input);
+    }
+
+    let tree = match result {
+        Some(Ok(tree)) => tree,
+        Some(Err(err)) => {
+            if let Some(compile_err) = err.into_compile_error() {
+                errors.push(compile_err);
+            } else {
+                errors.push(CompileError::Parse {
+                    line: None,
+                    col: None,
+                    found: "unrecoverable syntax error".to_string(),
+                });
+            }
+            return (CompileLog::failed(paths.source_name.clone(), errors, None, None), input);
+        }
+        None => {
+            errors.push(CompileError::Parse {
+                line: None,
+                col: None,
+                found: "unrecoverable syntax error".to_string(),
+            });
+            return (CompileLog::failed(paths.source_name.clone(), errors, None, None), input);
+        }
+    };
+
+    if opts.print_ast {
+        ast_print::print_ast(&tree);
+    }
+
+    let mut resolver = symbol::Resolver::new();
+    resolver.resolve(&tree);
+    errors.extend(resolver.errors.iter().map(|e| CompileError::from_resolve(e, &lexer)));
+
+    let mut checker = typeck::TypeChecker::new(&resolver);
+    checker.check(&tree);
+    checker.check_main(&tree);
+    errors.extend(checker.errors.iter().map(|e| CompileError::from_type(e, &lexer)));
+
+    // Build symbol table before returning so partial symbols are preserved on semantic failure.
+    let log_symbols = log::build_symbols(&resolver, &checker, &lexer);
+    if !errors.is_empty() {
+        return (
+            CompileLog::failed(paths.source_name.clone(), errors, Some(log_symbols), None),
+            input,
+        );
+    }
+
+    let mut tac_program = tac::TacGen::new(&resolver, &checker).generate(&tree);
+    if opts.optimize {
+        opt::optimize(&mut tac_program);
+    }
+    if opts.print_tac {
+        print!("{tac_program}");
+    }
+
+    let log_tac = log::build_tac(&tac_program);
+    if let Err(e) = std::fs::write(&paths.tac_path, format!("{tac_program}")) {
+        errors.push(CompileError::other(format!("{}: {e}", paths.tac_path.display())));
+        return (
+            CompileLog::failed(paths.source_name.clone(), errors, Some(log_symbols), Some(log_tac)),
+            input,
+        );
+    }
+
+    if opts.print_jasmin {
+        print!("{}", jasmin::emit_jasmin(&tac_program, &paths.class_name));
+    }
+
+    if opts.output.is_some() || (!opts.print_ast && !opts.print_tac && !opts.print_jasmin) {
+        if let Err(e) = jasmin::compile_to_class(&tac_program, &paths.class_name, &paths.out_path) {
+            errors.push(CompileError::jvm(None, e));
+            return (
+                CompileLog::failed(paths.source_name.clone(), errors, Some(log_symbols), Some(log_tac)),
+                input,
+            );
+        }
+    }
+
+    (CompileLog::success(paths.source_name.clone(), log_symbols, log_tac), input)
+}
+
+fn main() {
+    let opts = parse_args();
+
+    if opts.print_tokens {
+        let input = std::fs::read_to_string(&opts.input_path).unwrap_or_else(|e| {
+            eprintln!("{}: {e}", opts.input_path.display());
+            std::process::exit(1);
+        });
+        let lexerdef = lexer_l::lexerdef();
         let lexer = lexerdef.lexer(&input);
         for item in lexer.iter() {
             match item {
-                Ok(l) => { let l: DefaultLexeme = l;
+                Ok(l) => {
+                    let l: DefaultLexeme = l;
                     let name = token_name(l.tok_id());
                     println!("{name:12} {:?}", lexer.span_str(l.span()));
                 }
-                Err(e) => eprintln!("{path}: lex error: {e}"),
+                Err(e) => eprintln!("{}: lex error: {e}", opts.input_path.display()),
             }
         }
         return;
     }
 
-    let lexer = lexerdef.lexer(&input);
-    let (result, errs) = parser_y::parse(&lexer);
-    for e in &errs {
-        CompileError::from_lrpar(e, &lexer, &input).report(&path, &input);
+    let paths = resolve_output_paths(&opts.input_path, opts.output.as_deref());
+    let (log, input) = run_pipeline(&opts, &paths);
+
+    if let Err(e) = std::fs::write(&paths.log_path, log.to_json()) {
+        eprintln!("{}: {e}", paths.log_path.display());
     }
-    if !errs.is_empty() {
+
+    let display_path = opts.input_path.to_string_lossy();
+    for err in &log.errors {
+        err.report(&display_path, &input);
+    }
+
+    if log.status != "success" {
         std::process::exit(1);
-    }
-    match result {
-        Some(Ok(tree)) => {
-            if print_ast {
-                ast_print::print_ast(&tree);
-            }
-            let mut resolver = symbol::Resolver::new();
-            resolver.resolve(&tree);
-            for e in &resolver.errors {
-                CompileError::from_resolve(e, &lexer).report(&path, &input);
-            }
-            let mut checker = typeck::TypeChecker::new(&resolver);
-            checker.check(&tree);
-            checker.check_main(&tree);
-            for e in &checker.errors {
-                CompileError::from_type(e, &lexer).report(&path, &input);
-            }
-            if !resolver.errors.is_empty() || !checker.errors.is_empty() {
-                std::process::exit(1);
-            }
-            let mut tac_program = tac::TacGen::new(&resolver, &checker).generate(&tree);
-            if optimize {
-                opt::optimize(&mut tac_program);
-            }
-            if print_tac {
-                print!("{tac_program}");
-            }
-            if output.is_some() || (!print_ast && !print_tac) {
-                let (out_path, class_name) = resolve_output_target(&path, output.as_deref());
-                let bytes = assembler::Assembler::assemble(&tac_program, &class_name);
-                if let Err(e) = std::fs::write(&out_path, bytes) {
-                    eprintln!("{}: {e}", out_path.display());
-                    std::process::exit(1);
-                }
-            }
-        }
-        Some(Err(err)) => {
-            if let Some(compile_err) = err.into_compile_error() {
-                compile_err.report(&path, &input);
-            }
-            std::process::exit(1);
-        }
-        // Parser gave up (None).
-        None => std::process::exit(1),
     }
 }

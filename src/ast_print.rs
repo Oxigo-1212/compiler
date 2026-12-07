@@ -1,8 +1,8 @@
 use std::fmt::Write;
 
 use crate::ast::{
-    BinOp, Block, Expr, Field, FieldInit, Function, Impl, ItemKind, Let, Literal, Mut, Parameter,
-    Path, SelfParam, Stmt, Struct, Type, UnOp, Vis, Visibility,
+    BinOp, Block, Expr, ExprKind, Field, FieldInit, Function, Impl, ItemKind, Let, Literal, Mut,
+    Parameter, Path, SelfParam, Stmt, StmtKind, Struct, Type, TypeKind, UnOp, Vis, Visibility,
 };
 
 /// Prints a parsed file's AST to stdout as an indented box-drawing tree.
@@ -137,48 +137,48 @@ fn _write_block_children(out: &mut String, block: &Block, prefix: &str) {
 
 fn _write_stmt(out: &mut String, stmt: &Stmt, prefix: &str, is_last: bool) {
     let (conn, child_prefix) = _branch(prefix, is_last);
-    match stmt {
-        Stmt::Declaration(binding) => {
+    match &stmt.kind {
+        StmtKind::Declaration(binding) => {
             _write_binding(out, "let", &Visibility::Private, binding, prefix, is_last);
         }
-        Stmt::While(cond, body) => {
+        StmtKind::While(cond, body) => {
             let _ = writeln!(out, "{prefix}{conn}While");
             _write_expr(out, cond, &child_prefix, false);
             _write_expr(out, body, &child_prefix, true);
         }
-        Stmt::Loop(body) => {
+        StmtKind::Loop(body) => {
             let _ = writeln!(out, "{prefix}{conn}Loop");
             _write_expr(out, body, &child_prefix, true);
         }
-        Stmt::DoWhile(body, cond) => {
+        StmtKind::DoWhile(body, cond) => {
             let _ = writeln!(out, "{prefix}{conn}DoWhile");
             _write_expr(out, body, &child_prefix, false);
             _write_expr(out, cond, &child_prefix, true);
         }
-        Stmt::For(var, _span, iter, body) => {
+        StmtKind::For(var, _span, iter, body) => {
             let _ = writeln!(out, "{prefix}{conn}For {var}");
             _write_expr(out, iter, &child_prefix, false);
             _write_expr(out, body, &child_prefix, true);
         }
-        Stmt::Break => {
+        StmtKind::Break => {
             let _ = writeln!(out, "{prefix}{conn}Break");
         }
-        Stmt::Continue => {
+        StmtKind::Continue => {
             let _ = writeln!(out, "{prefix}{conn}Continue");
         }
-        Stmt::Semi(expr) => {
+        StmtKind::Semi(expr) => {
             let _ = writeln!(out, "{prefix}{conn}Semi");
             _write_expr(out, expr, &child_prefix, true);
         }
-        Stmt::Expr(expr) => {
+        StmtKind::Expr(expr) => {
             let _ = writeln!(out, "{prefix}{conn}Expr");
             _write_expr(out, expr, &child_prefix, true);
         }
-        Stmt::Empty => {
+        StmtKind::Empty => {
             let _ = writeln!(out, "{prefix}{conn}Empty (;)");
         }
-        Stmt::Item(item) => _write_item(out, item, prefix, is_last),
-        Stmt::Assign(targets, values) => {
+        StmtKind::Item(item) => _write_item(out, item, prefix, is_last),
+        StmtKind::Assign(targets, values) => {
             let _ = writeln!(out, "{prefix}{conn}Assign");
             _write_expr_group(out, "Targets", targets, &child_prefix, false);
             _write_expr_group(out, "Values", values, &child_prefix, true);
@@ -202,65 +202,65 @@ fn _write_expr_group(
 
 fn _write_expr(out: &mut String, expr: &Expr, prefix: &str, is_last: bool) {
     let (conn, child_prefix) = _branch(prefix, is_last);
-    match expr {
-        Expr::Lit(lit) => {
+    match &expr.kind {
+        ExprKind::Lit(lit) => {
             let _ = writeln!(out, "{prefix}{conn}{}", _format_literal(lit));
         }
-        Expr::SelfValue(_span) => {
+        ExprKind::SelfValue(_span) => {
             let _ = writeln!(out, "{prefix}{conn}Self");
         }
-        Expr::Path(path) => {
+        ExprKind::Path(path) => {
             let _ = writeln!(out, "{prefix}{conn}Path({})", _format_path(path));
         }
-        Expr::FieldInits(inits) => {
+        ExprKind::FieldInits(inits) => {
             let _ = writeln!(out, "{prefix}{conn}FieldInits");
             for (i, init) in inits.iter().enumerate() {
                 _write_field_init(out, init, &child_prefix, i + 1 == inits.len());
             }
         }
-        Expr::Array(elems) => {
+        ExprKind::Array(elems) => {
             let _ = writeln!(out, "{prefix}{conn}Array");
             for (i, elem) in elems.iter().enumerate() {
                 _write_expr(out, elem, &child_prefix, i + 1 == elems.len());
             }
         }
-        Expr::Call(callee, args) => {
+        ExprKind::Call(callee, args) => {
             let _ = writeln!(out, "{prefix}{conn}Call");
             _write_expr(out, callee, &child_prefix, args.is_empty());
             for (i, arg) in args.iter().enumerate() {
                 _write_expr(out, arg, &child_prefix, i + 1 == args.len());
             }
         }
-        Expr::Field(object, field) => {
+        ExprKind::Field(object, field) => {
             let _ = writeln!(out, "{prefix}{conn}Field(.{field})");
             _write_expr(out, object, &child_prefix, true);
         }
-        Expr::Index(array, index) => {
+        ExprKind::Index(array, index) => {
             let _ = writeln!(out, "{prefix}{conn}Index");
             _write_expr(out, array, &child_prefix, false);
             _write_expr(out, index, &child_prefix, true);
         }
-        Expr::Unary(op, operand) => {
+        ExprKind::Unary(op, operand) => {
             let _ = writeln!(out, "{prefix}{conn}Unary({})", _format_unop(op));
             _write_expr(out, operand, &child_prefix, true);
         }
-        Expr::Binary(left, op, right) => {
+        ExprKind::Binary(left, op, right) => {
             let _ = writeln!(out, "{prefix}{conn}Binary({})", _format_binop(op));
             _write_expr(out, left, &child_prefix, false);
             _write_expr(out, right, &child_prefix, true);
         }
-        Expr::Range(start, end) => {
+        ExprKind::Range(start, end) => {
             let _ = writeln!(out, "{prefix}{conn}Range(..)");
             _write_expr(out, start, &child_prefix, false);
             _write_expr(out, end, &child_prefix, true);
         }
-        Expr::Return(value) => {
+        ExprKind::Return(value) => {
             let _ = writeln!(out, "{prefix}{conn}Return");
             if let Some(expr) = value {
                 _write_expr(out, expr, &child_prefix, true);
             }
         }
-        Expr::If(cond, then_branch, else_branch) => {
+        ExprKind::If(cond, then_branch, else_branch) => {
             let _ = writeln!(out, "{prefix}{conn}If");
             _write_expr(out, cond, &child_prefix, false);
             _write_expr(out, then_branch, &child_prefix, else_branch.is_none());
@@ -268,7 +268,7 @@ fn _write_expr(out: &mut String, expr: &Expr, prefix: &str, is_last: bool) {
                 _write_expr(out, else_expr, &child_prefix, true);
             }
         }
-        Expr::Block(block) => {
+        ExprKind::Block(block) => {
             let _ = writeln!(out, "{prefix}{conn}Block");
             _write_block_children(out, block, &child_prefix);
         }
@@ -311,13 +311,13 @@ fn _format_params(self_param: &SelfParam, params: &[Parameter]) -> String {
 }
 
 fn _format_type(ty: &Type) -> String {
-    match ty {
-        Type::Int32 => "int".to_string(),
-        Type::Bool => "bool".to_string(),
-        Type::Str => "str".to_string(),
-        Type::Void => "void".to_string(),
-        Type::Name(path) => _format_path(path),
-        Type::Array(elem, size) => format!("[{}, {size}]", _format_type(elem)),
+    match &ty.kind {
+        TypeKind::Int32 => "int".to_string(),
+        TypeKind::Bool => "bool".to_string(),
+        TypeKind::Str => "str".to_string(),
+        TypeKind::Void => "void".to_string(),
+        TypeKind::Name(path) => _format_path(path),
+        TypeKind::Array(elem, size) => format!("[{}, {size}]", _format_type(elem)),
     }
 }
 

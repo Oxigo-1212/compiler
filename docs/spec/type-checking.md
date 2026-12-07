@@ -4,9 +4,9 @@ Purpose: defines the type system of UPL, the type-checking rules applied after n
 
 Reader: developers of the UPL compiler frontend.
 
-Updated: 2026-12-04.
+Updated: 2026-12-07.
 
-This page has no `@doc:` tag of its own. Type checking runs after name resolution and is not built yet. It reads the AST ([items.md](items.md), [statements.md](statements.md), [expressions.md](expressions.md), [operations.md](operations.md), [types.md](types.md)) together with the links produced by `Resolver` ([symbol-table.md](symbol-table.md)).
+This page has no `@doc:` tag of its own. Type checking is implemented in `src/typeck.rs` and runs after name resolution. It reads the AST ([items.md](items.md), [statements.md](statements.md), [expressions.md](expressions.md), [operations.md](operations.md), [types.md](types.md)) together with the links produced by `Resolver` ([symbol-table.md](symbol-table.md)).
 
 Sections:
 
@@ -77,16 +77,17 @@ pub(crate) enum Ty {
 
 ```rust
 #[derive(Debug, Clone)]
-pub(crate) struct FnSig {
-    pub(crate) self_struct: Option<DefId>, // `Some(struct_id)` for `self` methods, `None` otherwise
-    pub(crate) params: Vec<Ty>,
-    pub(crate) ret: Ty,                    // `Ty::Void` when `Function.return_type` is `None`
+pub struct FnSig {
+    pub self_struct: Option<DefId>, // `Some(struct_id)` for `self` methods, `None` otherwise
+    pub params: Vec<Ty>,
+    pub ret: Ty,                    // `Ty::Void` when `Function.return_type` is `None`
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct StructInfo {
-    pub(crate) fields: HashMap<String, Ty>,
-    pub(crate) methods: HashMap<String, FnSig>,
+pub struct StructInfo {
+    pub name: String,
+    pub fields: HashMap<String, Ty>,
+    pub methods: HashMap<String, FnSig>,
 }
 ```
 
@@ -95,27 +96,28 @@ pub(crate) struct StructInfo {
 `TypeChecker` borrows the resolved name table from `Resolver` (`&Resolver`) and produces typed side tables keyed by the same identities (`Span` for locals, `DefId` for items) so TAC generation can read them without re-checking the AST:
 
 ```rust
-pub(crate) struct TypeChecker<'a> {
+pub struct TypeChecker<'a> {
     resolver: &'a Resolver,
 
     // Permanent outputs for TAC and code generation:
-    pub(crate) local_types: HashMap<Span, Ty>,       // local decl Span -> Ty
-    pub(crate) local_mut: HashMap<Span, Mut>,        // local decl Span -> Mut
-    pub(crate) item_types: HashMap<DefId, Ty>,       // const / static / top-level let -> Ty
-    pub(crate) item_mut: HashMap<DefId, Mut>,        // const / static / top-level let -> Mut
-    pub(crate) fn_sigs: HashMap<DefId, FnSig>,       // top-level and nested fn -> signature
-    pub(crate) structs: HashMap<DefId, StructInfo>,  // struct DefId -> fields + impl methods
-    pub(crate) errors: Vec<TypeError>,               // switches to Vec<CompileError> once error.rs adds a variant
+    pub local_types: HashMap<Span, Ty>,       // local decl Span -> Ty
+    pub local_mut: HashMap<Span, bool>,       // local decl Span -> true if `mut`
+    pub item_types: HashMap<DefId, Ty>,       // const / static / top-level let -> Ty
+    pub item_mut: HashMap<DefId, bool>,       // const / static / top-level let -> true if `mut`
+    pub fn_sigs: HashMap<DefId, FnSig>,       // top-level and nested fn -> signature
+    pub structs: HashMap<DefId, StructInfo>,  // struct DefId -> name + fields + impl methods
+    pub errors: Vec<TypeError>,               // converted to CompileError::Type in src/error.rs
 
-    // Walk context (active only while checking a function or impl):
-    current_ret: Option<Ty>,                         // expected return type of the enclosing fn
-    loop_depth: usize,                               // nesting depth of `while` / `do ... while` / `loop` / `for`
-    current_span: Span,                              // fallback location for AST nodes without a Span
+    // Walk context (active only while checking items and functions):
+    struct_by_name: HashMap<String, DefId>,   // struct name -> DefId for `impl` lookup
+    accepted_methods: HashSet<Span>,          // non-duplicate `impl` method spans
+    current_ret: Option<Ty>,                  // expected return type of the enclosing fn
+    loop_depth: usize,                        // nesting depth of `while` / `do ... while` / `loop` / `for`
 }
 ```
 
-- Because `Resolver` populates `def_by_span: HashMap<Span, DefId>` for every top-level and nested item, `TypeChecker` looks up any item's `DefId` directly from its declaration `Span`.
-- Expressions that do not carry their own `Span` in `src/ast.rs` (such as `Expr::Binary`, `Expr::If`, `Stmt::Assign`) report errors using `current_span` (updated when entering each `Function`, `Let`, or `For`) until expression-level spans are added to the AST.
+- **Declaration lookup:** Because `Resolver` populates `def_by_span: HashMap<Span, DefId>` for every top-level and nested item, `TypeChecker` looks up any item's `DefId` directly from its declaration `Span`.
+- **Node-level error spans:** `Type`, `Expr`, `Stmt`, `Block`, `Field`, and `Impl` each store their own `span: Span` property in `src/ast.rs`. Diagnostics report errors directly at the offending node (`ty.span`, `stmt.span`, `expr.span`, `f.node.span`, `imp.span`) without a fallback `current_span` register.
 
 ## Two-pass checking order
 

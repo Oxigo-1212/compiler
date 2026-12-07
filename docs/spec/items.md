@@ -247,7 +247,7 @@ struct E { }
 
 ### AST representation (2026-11-16)
 
-`ItemKind::Struct(Vis<Struct>)`, with `Struct { field: Vec<Vis<Field>>, id, span: Span }` and `Field { id, field_type }`.
+`ItemKind::Struct(Vis<Struct>)`, with `Struct { field: Vec<Vis<Field>>, id, span: Span }` and `Field { id, field_type, span: Span }`.
 
 - `Struct.span` covers the whole struct definition (`$span`), which name resolution copies into `Def.span` for diagnostics.
 
@@ -299,7 +299,7 @@ Name resolution links an impl to its type by name.
 
 ### AST representation (2026-11-16)
 
-`ItemKind::Impl(Impl { methods: Vec<Vis<Function>>, id })`. Methods reuse the `Function` struct. `id` is the type name.
+`ItemKind::Impl(Impl { methods: Vec<Vis<Function>>, id, span: Span })`. Methods reuse the `Function` struct. `id` is the type name, and `span` covers the `impl` block for unknown-struct diagnostics.
 
 Since: 2026-11-11
 

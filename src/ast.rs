@@ -1,19 +1,25 @@
 use lrpar::Span;
 
 #[derive(Debug)]
-pub enum Type {
+pub struct Type {
+    pub kind: TypeKind,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub enum TypeKind {
     Int32,
     Bool,
     Str,
     Name(Path), // a struct, possibly in another module: Point, root::geo::Point
     Array(Box<Type>, String), // The box breaks the recursion of the type. Type can't contain itself. Size is raw digits, checked in type checking.
-    Void
+    Void,
 }
 
 #[derive(Debug)]
 pub struct Path {
     pub segments: Vec<String>,
-    pub pos: Span
+    pub pos: Span,
 }
 
 #[derive(Debug)]
@@ -24,7 +30,13 @@ pub enum Literal {
 }
 
 #[derive(Debug)]
-pub enum Expr {
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub enum ExprKind {
     Lit(Literal),
     SelfValue(Span),
     Path(Path),
@@ -68,11 +80,17 @@ pub enum UnOp {
 pub struct FieldInit {
     pub name: String,
     pub value: Expr,
-    pub pos: Span
+    pub pos: Span,
 }
 
 #[derive(Debug)]
-pub enum Stmt {
+pub struct Stmt {
+    pub kind: StmtKind,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub enum StmtKind {
     Declaration(Let), // let mut x: int = 1;
     While(Box<Expr>, Box<Expr>),          // condition, body: while c { }
     DoWhile(Box<Expr>, Box<Expr>),        // body, condition: do { } while c;
@@ -91,6 +109,7 @@ pub enum Stmt {
 pub struct Block {
     pub stmts: Vec<Stmt>,
     pub tail: Option<Box<Expr>>, // None: block has no value
+    pub span: Span,
 }
 
 #[derive(Debug)]
@@ -99,7 +118,7 @@ pub struct Let {
     pub tpe: Type,
     pub value: Expr,
     pub mutability: Mut,
-    pub span: Span
+    pub span: Span,
 }
 
 #[derive(Debug)]
@@ -147,13 +166,14 @@ pub struct Function {
     pub parameters: Vec<Parameter>,
     pub return_type: Option<Type>, // None: no `-> Type`, returns no value
     pub body: Block,
-    pub span: Span
+    pub span: Span,
 }
 
 #[derive(Debug)]
 pub struct Field {
     pub id: String,
     pub field_type: Type,
+    pub span: Span,
 }
 
 #[derive(Debug)]
@@ -167,6 +187,25 @@ pub struct Struct {
 pub struct Impl {
     pub methods: Vec<Vis<Function>>,
     pub id: String, // the type name; name resolution links it to its struct
+    pub span: Span,
+}
+
+impl Type {
+    pub fn new(kind: TypeKind, span: Span) -> Self {
+        Type { kind, span }
+    }
+}
+
+impl Expr {
+    pub fn new(kind: ExprKind, span: Span) -> Self {
+        Expr { kind, span }
+    }
+}
+
+impl Stmt {
+    pub fn new(kind: StmtKind, span: Span) -> Self {
+        Stmt { kind, span }
+    }
 }
 
 impl<T> Vis<T> {
@@ -187,13 +226,13 @@ impl Path {
 
 impl FieldInit {
     pub fn new(lexeme: String, span: Span, expr: Expr) -> Self {
-        FieldInit { name: lexeme, value: expr, pos: span  }
+        FieldInit { name: lexeme, value: expr, pos: span }
     }
 }
 
 impl Block {
-    pub fn new(stmts: Vec<Stmt>, tail: Option<Box<Expr>>) -> Self {
-        Block { stmts, tail }
+    pub fn new(stmts: Vec<Stmt>, tail: Option<Box<Expr>>, span: Span) -> Self {
+        Block { stmts, tail, span }
     }
 }
 
@@ -217,8 +256,8 @@ impl Function {
 }
 
 impl Field {
-    pub fn new(id: String, field_type: Type) -> Self {
-        Field { id, field_type }
+    pub fn new(id: String, field_type: Type, span: Span) -> Self {
+        Field { id, field_type, span }
     }
 }
 
@@ -229,7 +268,7 @@ impl Struct {
 }
 
 impl Impl {
-    pub fn new(id: String, methods: Vec<Vis<Function>>) -> Self {
-        Impl { methods, id }
+    pub fn new(id: String, methods: Vec<Vis<Function>>, span: Span) -> Self {
+        Impl { methods, id, span }
     }
 }

@@ -3,7 +3,7 @@ use std::fmt;
 
 use lrpar::Span;
 
-use crate::ast::{BinOp, Block, Expr, Function, ItemKind, Let, Literal, Stmt, UnOp};
+use crate::ast::{BinOp, Block, Expr, ExprKind, Function, ItemKind, Let, Literal, Stmt, StmtKind, UnOp};
 use crate::symbol::{Builtin, DefId, Res, Resolver};
 use crate::typeck::{Ty, TypeChecker};
 
@@ -387,7 +387,7 @@ impl<'a> TacGen<'a> {
     fn gen_block(&mut self, b: &mut FnBuilder, block: &Block, need_value: bool) -> Option<Operand> {
         // Pre-register nested `fn` names in this block before lowering any bodies.
         for stmt in &block.stmts {
-            if let Stmt::Item(ItemKind::Function(v)) = stmt {
+            if let StmtKind::Item(ItemKind::Function(v)) = &stmt.kind {
                 if let Some(&id) = self.resolver.def_by_span.get(&v.node.span) {
                     self.fn_names.insert(id, format!("{}${}_{id}", b.fn_name, v.node.name));
                 }
@@ -414,16 +414,16 @@ impl<'a> TacGen<'a> {
 
     /// Lowers a statement (declarations, single/swap assignments, loops, jumps, nested fns).
     fn gen_stmt(&mut self, b: &mut FnBuilder, stmt: &Stmt) {
-        match stmt {
-            Stmt::Declaration(l) => {
+        match &stmt.kind {
+            StmtKind::Declaration(l) => {
                 let val = self.gen_expr(b, &l.value, true);
                 let ty = self.checker.local_types.get(&l.span).cloned().unwrap_or(Ty::Err);
                 let var = b.bind_local(&l.name, l.span, ty);
                 if let Some(v) = val { b.emit(Quad::assign(Operand::Var(var), v)); }
             }
-            Stmt::Assign(targets, values) => {
+            StmtKind::Assign(targets, values) => {
                 if targets.len() == 1 {
-                    if let (Expr::Path(p), Some(val)) = (&targets[0], self.gen_expr(b, &values[0], true)) {
+                    if let (ExprKind::Path(p), Some(val)) = (&targets[0].kind, self.gen_expr(b, &values[0], true)) {
                         if let Some(dest) = self.resolve_path(b, p.pos) { b.emit(Quad::assign(dest, val)); }
                     }
                     return;
@@ -436,13 +436,13 @@ impl<'a> TacGen<'a> {
                     Some(t)
                 }).collect();
                 for (target, rhs) in targets.iter().zip(temps) {
-                    if let (Expr::Path(p), Some(t)) = (target, rhs) {
+                    if let (ExprKind::Path(p), Some(t)) = (&target.kind, rhs) {
                         if let Some(dest) = self.resolve_path(b, p.pos) { b.emit(Quad::assign(dest, t)); }
                     }
                 }
             }
-            Stmt::While(cond, body) => self.gen_loop(b, Some(cond), body),
-            Stmt::DoWhile(body, cond) => {
+            StmtKind::While(cond, body) => self.gen_loop(b, Some(cond), body),
+            StmtKind::DoWhile(body, cond) => {
                 let (l_start, l_cond, l_end) = (b.new_label(), b.new_label(), b.new_label());
                 b.loop_stack.push((l_cond, l_end));
                 b.emit(Quad::label(l_start));
@@ -454,9 +454,9 @@ impl<'a> TacGen<'a> {
                 b.emit(Quad::label(l_end));
                 b.loop_stack.pop();
             }
-            Stmt::Loop(body) => self.gen_loop(b, None, body),
-            Stmt::For(var, span, iter, body) => {
-                let Expr::Range(start, end) = iter.as_ref() else { return };
+            StmtKind::Loop(body) => self.gen_loop(b, None, body),
+            StmtKind::For(var, span, iter, body) => {
+                let ExprKind::Range(start, end) = &iter.kind else { return };
                 let start_val = self.gen_expr(b, start, true);
                 let loop_var = b.bind_local(var, *span, Ty::Int);
                 if let Some(sv) = start_val { b.emit(Quad::assign(Operand::Var(loop_var.clone()), sv)); }
@@ -476,36 +476,36 @@ impl<'a> TacGen<'a> {
                 b.emit(Quad::label(l_end));
                 b.loop_stack.pop();
             }
-            Stmt::Break => if let Some(&(_, l_break)) = b.loop_stack.last() { b.emit(Quad::goto(l_break)); },
-            Stmt::Continue => if let Some(&(l_cont, _)) = b.loop_stack.last() { b.emit(Quad::goto(l_cont)); },
-            Stmt::Semi(e) | Stmt::Expr(e) => { self.gen_expr(b, e, false); }
-            Stmt::Item(ItemKind::Function(v)) => { let f = self.lower_function(&v.node); self.lifted.push(f); }
-            Stmt::Item(_) | Stmt::Empty => {}
+            StmtKind::Break => if let Some(&(_, l_break)) = b.loop_stack.last() { b.emit(Quad::goto(l_break)); },
+            StmtKind::Continue => if let Some(&(l_cont, _)) = b.loop_stack.last() { b.emit(Quad::goto(l_cont)); },
+            StmtKind::Semi(e) | StmtKind::Expr(e) => { self.gen_expr(b, e, false); }
+            StmtKind::Item(ItemKind::Function(v)) => { let f = self.lower_function(&v.node); self.lifted.push(f); }
+            StmtKind::Item(_) | StmtKind::Empty => {}
         }
     }
 
     /// Lowers an expression and returns its result operand (`None` for `void`/`never`).
     /// When `need_value` is `false`, `if` lowers in statement form without a result temp.
     fn gen_expr(&mut self, b: &mut FnBuilder, expr: &Expr, need_value: bool) -> Option<Operand> {
-        match expr {
-            Expr::Lit(Literal::Int(raw)) => raw.parse::<i32>().ok().map(Operand::Int),
-            Expr::Lit(Literal::Bool(v)) => Some(Operand::Bool(*v)),
-            Expr::Lit(Literal::Str(s)) => Some(Operand::Str(s.clone())),
-            Expr::Path(p) => self.resolve_path(b, p.pos),
-            Expr::Unary(UnOp::Neg, operand) => {
-                if let Expr::Lit(Literal::Int(raw)) = operand.as_ref() {
+        match &expr.kind {
+            ExprKind::Lit(Literal::Int(raw)) => raw.parse::<i32>().ok().map(Operand::Int),
+            ExprKind::Lit(Literal::Bool(v)) => Some(Operand::Bool(*v)),
+            ExprKind::Lit(Literal::Str(s)) => Some(Operand::Str(s.clone())),
+            ExprKind::Path(p) => self.resolve_path(b, p.pos),
+            ExprKind::Unary(UnOp::Neg, operand) => {
+                if let ExprKind::Lit(Literal::Int(raw)) = &operand.kind {
                     return format!("-{raw}").parse::<i32>().ok().map(Operand::Int);
                 }
                 let v = self.gen_expr(b, operand, true)?;
                 Some(b.temp_unary(TacOp::Neg, Ty::Int, v))
             }
-            Expr::Unary(UnOp::Not, operand) => {
+            ExprKind::Unary(UnOp::Not, operand) => {
                 let v = self.gen_expr(b, operand, true)?;
                 Some(b.temp_unary(TacOp::Not, Ty::Bool, v))
             }
-            Expr::Binary(l, BinOp::And, r) => self.gen_short_circuit(b, l, r, false),
-            Expr::Binary(l, BinOp::Or, r) => self.gen_short_circuit(b, l, r, true),
-            Expr::Binary(l, op, r) => {
+            ExprKind::Binary(l, BinOp::And, r) => self.gen_short_circuit(b, l, r, false),
+            ExprKind::Binary(l, BinOp::Or, r) => self.gen_short_circuit(b, l, r, true),
+            ExprKind::Binary(l, op, r) => {
                 let (lv, rv) = (self.gen_expr(b, l, true)?, self.gen_expr(b, r, true)?);
                 let (tac_op, ty) = match op {
                     BinOp::Add => (TacOp::Add, Ty::Int), BinOp::Sub => (TacOp::Sub, Ty::Int),
@@ -518,10 +518,10 @@ impl<'a> TacGen<'a> {
                 };
                 Some(b.temp_binary(tac_op, ty, lv, rv))
             }
-            Expr::Block(block) => self.gen_block(b, block, need_value),
-            Expr::If(c, t, e) => self.gen_if(b, c, t, e.as_deref(), need_value),
-            Expr::Call(callee, args) => self.gen_call(b, callee, args),
-            Expr::Return(opt) => {
+            ExprKind::Block(block) => self.gen_block(b, block, need_value),
+            ExprKind::If(c, t, e) => self.gen_if(b, c, t, e.as_deref(), need_value),
+            ExprKind::Call(callee, args) => self.gen_call(b, callee, args),
+            ExprKind::Return(opt) => {
                 let val = opt.as_deref().and_then(|e| self.gen_expr(b, e, true));
                 b.emit(Quad::ret(val));
                 None
@@ -591,7 +591,7 @@ impl<'a> TacGen<'a> {
     /// Lowers built-in `print` and user function calls, evaluating all arguments
     /// before emitting `Param` quads so nested calls never interleave.
     fn gen_call(&mut self, b: &mut FnBuilder, callee: &Expr, args: &[Expr]) -> Option<Operand> {
-        let Expr::Path(path) = callee else { return None };
+        let ExprKind::Path(path) = &callee.kind else { return None };
         match self.resolver.results.get(&path.pos).copied() {
             Some(Res::Builtin(Builtin::Print)) => {
                 if let Some(val) = args.first().and_then(|a| self.gen_expr(b, a, true)) { b.emit(Quad::print(val)); }

@@ -3,7 +3,8 @@ use std::collections::{HashMap, HashSet};
 use lrpar::Span;
 
 use crate::ast::{
-    BinOp, Block, Expr, Function, ItemKind, Let, Literal, Mut, SelfParam, Stmt, Type, UnOp,
+    BinOp, Block, Expr, ExprKind, Function, ItemKind, Let, Literal, Mut, SelfParam, Stmt, StmtKind,
+    Type, TypeKind, UnOp,
 };
 use crate::symbol::{Builtin, DefId, DefKind, Res, Resolver};
 
@@ -64,7 +65,6 @@ pub struct TypeChecker<'a> {
     accepted_methods: HashSet<Span>,
     current_ret: Option<Ty>,
     loop_depth: usize,
-    current_span: Span,
 }
 
 impl<'a> TypeChecker<'a> {
@@ -84,7 +84,6 @@ impl<'a> TypeChecker<'a> {
             accepted_methods: HashSet::new(),
             current_ret: None,
             loop_depth: 0,
-            current_span: Span::new(0, 0),
         }
     }
 
@@ -139,12 +138,11 @@ impl<'a> TypeChecker<'a> {
                 ItemKind::Struct(v) => {
                     let s = &v.node;
                     let Some(&id) = self.resolver.def_by_span.get(&s.span) else { continue };
-                    self.current_span = s.span;
                     let mut fields = HashMap::new();
                     for f in &s.field {
                         let ty = self.lower_type(&f.node.field_type);
                         if fields.insert(f.node.id.clone(), ty).is_some() {
-                            self.error(s.span, format!("duplicate field '{}' in struct '{}'", f.node.id, s.id));
+                            self.error(f.node.span, format!("duplicate field '{}' in struct '{}'", f.node.id, s.id));
                         }
                     }
                     self.structs.get_mut(&id).unwrap().fields = fields;
@@ -160,8 +158,7 @@ impl<'a> TypeChecker<'a> {
                 ItemKind::Let(l) => self.collect_global(l, matches!(l.mutability, Mut::Mut)),
                 ItemKind::Impl(imp) => {
                     let Some(&struct_id) = self.struct_by_name.get(&imp.id) else {
-                        let span = imp.methods.first().map_or(Span::new(0, 0), |m| m.node.span);
-                        self.error(span, format!("impl for unknown struct '{}'", imp.id));
+                        self.error(imp.span, format!("impl for unknown struct '{}'", imp.id));
                         continue;
                     };
                     for m in &imp.methods {
@@ -183,7 +180,6 @@ impl<'a> TypeChecker<'a> {
     /// Records a module-level `let`/`const`/`static` variable's type and mutability.
     fn collect_global(&mut self, l: &Let, is_mut: bool) {
         if let Some(&id) = self.resolver.def_by_span.get(&l.span) {
-            self.current_span = l.span;
             let ty = self.lower_type(&l.tpe);
             self.item_types.insert(id, ty);
             self.item_mut.insert(id, is_mut);
@@ -192,26 +188,20 @@ impl<'a> TypeChecker<'a> {
 
     /// Lowers a function or method header into an internal `FnSig`.
     fn build_fn_sig(&mut self, func: &Function, impl_struct: Option<DefId>) -> FnSig {
-        let prev = std::mem::replace(&mut self.current_span, func.span);
         let self_struct = matches!(func.self_param, SelfParam::Value(_)).then_some(impl_struct).flatten();
-        let params = func.parameters.iter().map(|p| {
-            self.current_span = p.span;
-            self.lower_type(&p.return_type)
-        }).collect();
-        self.current_span = func.span;
+        let params = func.parameters.iter().map(|p| self.lower_type(&p.return_type)).collect();
         let ret = func.return_type.as_ref().map_or(Ty::Void, |t| self.lower_type(t));
-        self.current_span = prev;
         FnSig { self_struct, params, ret }
     }
 
     /// Converts a syntax-level AST `Type` into an internal `Ty`, checking struct names and array sizes.
     fn lower_type(&mut self, ty: &Type) -> Ty {
-        match ty {
-            Type::Int32 => Ty::Int,
-            Type::Bool => Ty::Bool,
-            Type::Str => Ty::Str,
-            Type::Void => Ty::Void,
-            Type::Name(path) => match self.resolver.results.get(&path.pos).copied() {
+        match &ty.kind {
+            TypeKind::Int32 => Ty::Int,
+            TypeKind::Bool => Ty::Bool,
+            TypeKind::Str => Ty::Str,
+            TypeKind::Void => Ty::Void,
+            TypeKind::Name(path) => match self.resolver.results.get(&path.pos).copied() {
                 Some(Res::Item(id)) if self.resolver.defs[id].def_kind == DefKind::Struct => Ty::Struct(id),
                 Some(Res::Err) | None => Ty::Err,
                 Some(_) => {
@@ -219,13 +209,13 @@ impl<'a> TypeChecker<'a> {
                     Ty::Err
                 }
             },
-            Type::Array(elem, raw_size) => {
+            TypeKind::Array(elem, raw_size) => {
                 let elem_ty = self.lower_type(elem);
                 match raw_size.parse::<u64>() {
-                    Ok(0) => { self.error(self.current_span, "array size must be greater than 0"); Ty::Err }
+                    Ok(0) => { self.error(ty.span, "array size must be greater than 0"); Ty::Err }
                     Ok(n) if elem_ty != Ty::Err => Ty::Array(Box::new(elem_ty), n),
                     Ok(_) => Ty::Err,
-                    Err(_) => { self.error(self.current_span, format!("array size '{raw_size}' out of range")); Ty::Err }
+                    Err(_) => { self.error(ty.span, format!("array size '{raw_size}' out of range")); Ty::Err }
                 }
             }
         }
@@ -259,8 +249,7 @@ impl<'a> TypeChecker<'a> {
     fn check_global(&mut self, l: &Let) {
         if let Some(&id) = self.resolver.def_by_span.get(&l.span) {
             let expected = self.item_types.get(&id).cloned().unwrap_or(Ty::Err);
-            self.current_span = l.span;
-            self.expect_expr(&l.value, &expected, l.span, &format!("initializer of '{}'", l.name));
+            self.expect_expr(&l.value, &expected, &format!("initializer of '{}'", l.name));
         }
     }
 
@@ -268,7 +257,6 @@ impl<'a> TypeChecker<'a> {
     fn check_function(&mut self, func: &Function, sig: FnSig) {
         let prev_ret = self.current_ret.replace(sig.ret.clone());
         let prev_loop = std::mem::replace(&mut self.loop_depth, 0);
-        let prev_span = std::mem::replace(&mut self.current_span, func.span);
 
         if let SelfParam::Value(span) = func.self_param {
             let self_ty = match sig.self_struct {
@@ -291,13 +279,12 @@ impl<'a> TypeChecker<'a> {
 
         self.current_ret = prev_ret;
         self.loop_depth = prev_loop;
-        self.current_span = prev_span;
     }
 
     /// Checks statements in `block` (hoisting nested `fn` signatures first) and returns its tail type.
     fn check_block(&mut self, block: &Block, expect: Expect<'_>) -> Ty {
         for stmt in &block.stmts {
-            if let Stmt::Item(ItemKind::Function(v)) = stmt {
+            if let StmtKind::Item(ItemKind::Function(v)) = &stmt.kind {
                 if let Some(&id) = self.resolver.def_by_span.get(&v.node.span) {
                     let sig = self.build_fn_sig(&v.node, None);
                     self.fn_sigs.insert(id, sig);
@@ -319,72 +306,68 @@ impl<'a> TypeChecker<'a> {
 
     /// Returns `true` if the statement always diverges (e.g. `return;`).
     fn check_stmt(&mut self, stmt: &Stmt) -> bool {
-        match stmt {
-            Stmt::Declaration(l) => {
-                let prev = std::mem::replace(&mut self.current_span, l.span);
+        match &stmt.kind {
+            StmtKind::Declaration(l) => {
                 let declared = self.lower_type(&l.tpe);
-                let val_ty = self.expect_expr(&l.value, &declared, l.span, &format!("let '{}'", l.name));
+                let val_ty = self.expect_expr(&l.value, &declared, &format!("let '{}'", l.name));
                 self.local_types.insert(l.span, declared);
                 self.local_mut.insert(l.span, matches!(l.mutability, Mut::Mut));
-                self.current_span = prev;
                 val_ty == Ty::Never
             }
-            Stmt::Assign(targets, values) => {
+            StmtKind::Assign(targets, values) => {
                 if targets.len() != values.len() {
-                    self.error(self.current_span, format!("assignment count mismatch: {} target(s), {} value(s)", targets.len(), values.len()));
+                    self.error(stmt.span, format!("assignment count mismatch: {} target(s), {} value(s)", targets.len(), values.len()));
                 }
                 let pairs = targets.len().min(values.len());
                 for i in 0..pairs {
                     let target_ty = self.check_place(&targets[i], false);
-                    self.expect_expr(&values[i], &target_ty, self.current_span, "assignment");
+                    self.expect_expr(&values[i], &target_ty, "assignment");
                 }
                 for t in &targets[pairs..] { self.check_place(t, false); }
                 for v in &values[pairs..] { self.check_expr(v, Expect::AnyValue); }
                 false
             }
-            Stmt::While(cond, body) => {
-                self.expect_expr(cond, &Ty::Bool, self.current_span, "'while' condition");
+            StmtKind::While(cond, body) => {
+                self.expect_expr(cond, &Ty::Bool, "'while' condition");
                 self.loop_depth += 1;
                 self.check_expr(body, Expect::Stmt);
                 self.loop_depth -= 1;
                 false
             }
-            Stmt::DoWhile(body, cond) => {
+            StmtKind::DoWhile(body, cond) => {
                 self.loop_depth += 1;
                 self.check_expr(body, Expect::Stmt);
                 self.loop_depth -= 1;
-                self.expect_expr(cond, &Ty::Bool, self.current_span, "'do ... while' condition");
+                self.expect_expr(cond, &Ty::Bool, "'do ... while' condition");
                 false
             }
-            Stmt::Loop(body) => {
+            StmtKind::Loop(body) => {
                 self.loop_depth += 1;
                 self.check_expr(body, Expect::Stmt);
                 self.loop_depth -= 1;
                 false
             }
-            Stmt::For(_var, span, iter, body) => {
-                let prev = std::mem::replace(&mut self.current_span, *span);
-                self.expect_expr(iter, &Ty::Range, *span, "'for' iterable");
+            StmtKind::For(_var, span, iter, body) => {
+                self.expect_expr(iter, &Ty::Range, "'for' iterable");
                 self.local_types.insert(*span, Ty::Int);
                 self.local_mut.insert(*span, false);
                 self.loop_depth += 1;
                 self.check_expr(body, Expect::Stmt);
                 self.loop_depth -= 1;
-                self.current_span = prev;
                 false
             }
-            Stmt::Break => { if self.loop_depth == 0 { self.error(self.current_span, "'break' outside of a loop"); } false }
-            Stmt::Continue => { if self.loop_depth == 0 { self.error(self.current_span, "'continue' outside of a loop"); } false }
-            Stmt::Semi(e) | Stmt::Expr(e) => self.check_expr(e, Expect::Stmt) == Ty::Never,
-            Stmt::Item(item) => { self.check_item(item); false }
-            Stmt::Empty => false,
+            StmtKind::Break => { if self.loop_depth == 0 { self.error(stmt.span, "'break' outside of a loop"); } false }
+            StmtKind::Continue => { if self.loop_depth == 0 { self.error(stmt.span, "'continue' outside of a loop"); } false }
+            StmtKind::Semi(e) | StmtKind::Expr(e) => self.check_expr(e, Expect::Stmt) == Ty::Never,
+            StmtKind::Item(item) => { self.check_item(item); false }
+            StmtKind::Empty => false,
         }
     }
 
     /// Checks an assignment target (`x`, `obj.field`, `arr[i]`), enforcing mutability and returning its type.
     fn check_place(&mut self, expr: &Expr, allow_self: bool) -> Ty {
-        match expr {
-            Expr::Path(path) => match self.resolver.results.get(&path.pos).copied() {
+        match &expr.kind {
+            ExprKind::Path(path) => match self.resolver.results.get(&path.pos).copied() {
                 Some(Res::Local(s)) => {
                     let ty = self.local_types.get(&s).cloned().unwrap_or(Ty::Err);
                     if !self.local_mut.get(&s).copied().unwrap_or(false) && ty != Ty::Err {
@@ -405,19 +388,19 @@ impl<'a> TypeChecker<'a> {
                 Some(Res::Builtin(_)) => { self.error(path.pos, "cannot assign to a built-in"); Ty::Err }
                 Some(Res::Err) | None => Ty::Err,
             },
-            Expr::SelfValue(span) if allow_self => self.resolver.results.get(span)
+            ExprKind::SelfValue(span) if allow_self => self.resolver.results.get(span)
                 .and_then(|r| match r { Res::Local(s) => self.local_types.get(s).cloned(), _ => None })
                 .unwrap_or(Ty::Err),
-            Expr::Field(base, name) => {
+            ExprKind::Field(base, name) => {
                 let base_ty = self.check_place(base, true);
-                self.lookup_field(&base_ty, name)
+                self.lookup_field(&base_ty, name, expr.span)
             }
-            Expr::Index(arr, idx) => {
+            ExprKind::Index(arr, idx) => {
                 let arr_ty = self.check_place(arr, allow_self);
-                self.index_elem_ty(arr_ty, idx)
+                self.index_elem_ty(arr_ty, idx, expr.span)
             }
             _ => {
-                self.error(self.current_span, "invalid assignment target");
+                self.error(expr.span, "invalid assignment target");
                 self.check_expr(expr, Expect::AnyValue);
                 Ty::Err
             }
@@ -428,21 +411,21 @@ impl<'a> TypeChecker<'a> {
 
     /// Infers or checks the type of an expression under expected-type context `expect`.
     fn check_expr(&mut self, expr: &Expr, expect: Expect<'_>) -> Ty {
-        match expr {
-            Expr::Lit(Literal::Int(raw)) => {
+        match &expr.kind {
+            ExprKind::Lit(Literal::Int(raw)) => {
                 if raw.parse::<i32>().is_err() {
-                    self.error(self.current_span, format!("integer literal '{raw}' out of range for 'int'"));
+                    self.error(expr.span, format!("integer literal '{raw}' out of range for 'int'"));
                     return Ty::Err;
                 }
                 Ty::Int
             }
-            Expr::Lit(Literal::Bool(_)) => Ty::Bool,
-            Expr::Lit(Literal::Str(_)) => Ty::Str,
-            Expr::SelfValue(span) => match self.resolver.results.get(span).copied() {
+            ExprKind::Lit(Literal::Bool(_)) => Ty::Bool,
+            ExprKind::Lit(Literal::Str(_)) => Ty::Str,
+            ExprKind::SelfValue(span) => match self.resolver.results.get(span).copied() {
                 Some(Res::Local(s)) => self.local_types.get(&s).cloned().unwrap_or(Ty::Err),
                 _ => Ty::Err,
             },
-            Expr::Path(path) => match self.resolver.results.get(&path.pos).copied() {
+            ExprKind::Path(path) => match self.resolver.results.get(&path.pos).copied() {
                 Some(Res::Local(s)) => self.local_types.get(&s).cloned().unwrap_or(Ty::Err),
                 Some(Res::Item(id)) => match self.resolver.defs[id].def_kind {
                     DefKind::Const | DefKind::Static | DefKind::TopLevelLet => {
@@ -453,19 +436,19 @@ impl<'a> TypeChecker<'a> {
                 Some(Res::Builtin(_)) => { self.error(path.pos, "built-in function must be called"); Ty::Err }
                 Some(Res::Err) | None => Ty::Err,
             },
-            Expr::Unary(UnOp::Neg, operand) => {
-                if let Expr::Lit(Literal::Int(raw)) = operand.as_ref() {
+            ExprKind::Unary(UnOp::Neg, operand) => {
+                if let ExprKind::Lit(Literal::Int(raw)) = &operand.kind {
                     return if format!("-{raw}").parse::<i32>().is_ok() { Ty::Int } else {
-                        self.error(self.current_span, format!("integer literal '-{raw}' out of range for 'int'"));
+                        self.error(expr.span, format!("integer literal '-{raw}' out of range for 'int'"));
                         Ty::Err
                     };
                 }
-                if self.expect_expr(operand, &Ty::Int, self.current_span, "unary '-'") == Ty::Err { Ty::Err } else { Ty::Int }
+                if self.expect_expr(operand, &Ty::Int, "unary '-'") == Ty::Err { Ty::Err } else { Ty::Int }
             }
-            Expr::Unary(UnOp::Not, operand) => {
-                if self.expect_expr(operand, &Ty::Bool, self.current_span, "unary '!'") == Ty::Err { Ty::Err } else { Ty::Bool }
+            ExprKind::Unary(UnOp::Not, operand) => {
+                if self.expect_expr(operand, &Ty::Bool, "unary '!'") == Ty::Err { Ty::Err } else { Ty::Bool }
             }
-            Expr::Binary(l, op, r) => match op {
+            ExprKind::Binary(l, op, r) => match op {
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem =>
                     self.check_pair(l, r, &Ty::Int, Ty::Int, "arithmetic operator"),
                 BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge =>
@@ -480,40 +463,40 @@ impl<'a> TypeChecker<'a> {
                     let ok_lhs = matches!(lt, Ty::Int | Ty::Bool | Ty::Str | Ty::Never);
                     let ok_rhs = matches!(rt, Ty::Int | Ty::Bool | Ty::Str | Ty::Never);
                     if !ok_lhs || !ok_rhs || !Self::types_match(&lt, &rt) {
-                        self.error(self.current_span, format!("cannot compare '{}' and '{}'", self.format_ty(&lt), self.format_ty(&rt)));
+                        self.error(expr.span, format!("cannot compare '{}' and '{}'", self.format_ty(&lt), self.format_ty(&rt)));
                         return Ty::Err;
                     }
                     Ty::Bool
                 }
             },
-            Expr::Range(s, e) => self.check_pair(s, e, &Ty::Int, Ty::Range, "range bound"),
-            Expr::Return(opt) => {
+            ExprKind::Range(s, e) => self.check_pair(s, e, &Ty::Int, Ty::Range, "range bound"),
+            ExprKind::Return(opt) => {
                 let Some(ret) = self.current_ret.clone() else {
-                    self.error(self.current_span, "'return' outside of a function");
+                    self.error(expr.span, "'return' outside of a function");
                     if let Some(e) = opt { self.check_expr(e, Expect::AnyValue); }
                     return Ty::Never;
                 };
                 match opt {
                     None if ret != Ty::Void && ret != Ty::Err => {
-                        self.error(self.current_span, format!("missing return value: expected '{}'", self.format_ty(&ret)));
+                        self.error(expr.span, format!("missing return value: expected '{}'", self.format_ty(&ret)));
                     }
-                    Some(e) => { self.expect_expr(e, &ret, self.current_span, "return value"); }
+                    Some(e) => { self.expect_expr(e, &ret, "return value"); }
                     _ => {}
                 }
                 Ty::Never
             }
-            Expr::Block(b) => self.check_block(b, expect),
-            Expr::If(cond, then_b, else_opt) => {
-                self.expect_expr(cond, &Ty::Bool, self.current_span, "'if' condition");
+            ExprKind::Block(b) => self.check_block(b, expect),
+            ExprKind::If(cond, then_b, else_opt) => {
+                self.expect_expr(cond, &Ty::Bool, "'if' condition");
                 match else_opt {
                     Some(else_b) => {
                         let t = self.check_expr(then_b, expect);
                         let e = self.check_expr(else_b, expect);
-                        self.unify(t, e, self.current_span)
+                        self.unify(t, e, expr.span)
                     }
                     None if matches!(expect, Expect::Stmt) => { self.check_expr(then_b, Expect::Stmt); Ty::Void }
                     None => {
-                        if self.expect_expr(then_b, &Ty::Bool, self.current_span, "'if' without 'else' as value") == Ty::Err {
+                        if self.expect_expr(then_b, &Ty::Bool, "'if' without 'else' as value") == Ty::Err {
                             Ty::Err
                         } else {
                             Ty::Bool
@@ -521,16 +504,16 @@ impl<'a> TypeChecker<'a> {
                     }
                 }
             }
-            Expr::Call(callee, args) => self.check_call(callee, args),
-            Expr::Field(base, name) => {
+            ExprKind::Call(callee, args) => self.check_call(callee, args, expr.span),
+            ExprKind::Field(base, name) => {
                 let base_ty = self.check_expr(base, Expect::AnyValue);
-                self.lookup_field(&base_ty, name)
+                self.lookup_field(&base_ty, name, expr.span)
             }
-            Expr::Index(arr, idx) => {
+            ExprKind::Index(arr, idx) => {
                 let arr_ty = self.check_expr(arr, Expect::AnyValue);
-                self.index_elem_ty(arr_ty, idx)
+                self.index_elem_ty(arr_ty, idx, expr.span)
             }
-            Expr::Array(elems) => {
+            ExprKind::Array(elems) => {
                 let len = elems.len() as u64;
                 let mut elem_ty = match expect {
                     Expect::Type(Ty::Array(exp, _)) => (**exp).clone(),
@@ -542,38 +525,38 @@ impl<'a> TypeChecker<'a> {
                         Ty::Never => { elem_ty = self.check_expr(e, Expect::AnyValue); }
                         expected => {
                             let expected = expected.clone();
-                            self.expect_expr(e, &expected, self.current_span, "array element");
+                            self.expect_expr(e, &expected, "array element");
                         }
                     }
                 }
                 if elem_ty == Ty::Err { Ty::Err } else { Ty::Array(Box::new(elem_ty), len) }
             }
-            Expr::FieldInits(inits) => self.check_field_inits(inits, expect),
+            ExprKind::FieldInits(inits) => self.check_field_inits(inits, expect, expr.span),
         }
     }
 
     /// Checks a method call, built-in `print(...)`, or free/nested function call.
-    fn check_call(&mut self, callee: &Expr, args: &[Expr]) -> Ty {
-        if let Expr::Field(base, method) = callee {
+    fn check_call(&mut self, callee: &Expr, args: &[Expr], call_span: Span) -> Ty {
+        if let ExprKind::Field(base, method) = &callee.kind {
             let base_ty = self.check_expr(base, Expect::AnyValue);
             let Ty::Struct(id) = base_ty else {
                 if base_ty != Ty::Err {
-                    self.error(self.current_span, format!("cannot call method '{method}' on '{}'", self.format_ty(&base_ty)));
+                    self.error(call_span, format!("cannot call method '{method}' on '{}'", self.format_ty(&base_ty)));
                 }
                 return self.check_args_any(args);
             };
             let Some(sig) = self.structs.get(&id).and_then(|s| s.methods.get(method)).cloned() else {
-                self.error(self.current_span, format!("no method '{method}' on '{}'", self.format_ty(&Ty::Struct(id))));
+                self.error(call_span, format!("no method '{method}' on '{}'", self.format_ty(&Ty::Struct(id))));
                 return self.check_args_any(args);
             };
             if sig.self_struct.is_none() {
-                self.error(self.current_span, format!("'{method}' is a static function, not a method"));
+                self.error(call_span, format!("'{method}' is a static function, not a method"));
             }
-            self.check_call_args(method, &sig.params, args, self.current_span);
+            self.check_call_args(method, &sig.params, args, call_span);
             return sig.ret;
         }
 
-        if let Expr::Path(path) = callee {
+        if let ExprKind::Path(path) = &callee.kind {
             let name = path.segments.join("::");
             return match self.resolver.results.get(&path.pos).copied() {
                 Some(Res::Builtin(Builtin::Print)) => {
@@ -583,7 +566,7 @@ impl<'a> TypeChecker<'a> {
                     } else {
                         let ty = self.check_expr(&args[0], Expect::AnyValue);
                         if !matches!(ty, Ty::Int | Ty::Bool | Ty::Str | Ty::Err) {
-                            self.error(path.pos, format!("cannot print value of type '{}'", self.format_ty(&ty)));
+                            self.error(args[0].span, format!("cannot print value of type '{}'", self.format_ty(&ty)));
                         }
                     }
                     Ty::Void
@@ -599,7 +582,7 @@ impl<'a> TypeChecker<'a> {
         }
 
         self.check_expr(callee, Expect::AnyValue);
-        self.error(self.current_span, "expression is not callable");
+        self.error(call_span, "expression is not callable");
         self.check_args_any(args)
     }
 
@@ -609,7 +592,7 @@ impl<'a> TypeChecker<'a> {
         }
         for (i, arg) in args.iter().enumerate() {
             match params.get(i) {
-                Some(exp) => { self.expect_expr(arg, exp, span, &format!("argument {} to '{callee}'", i + 1)); }
+                Some(exp) => { self.expect_expr(arg, exp, &format!("argument {} to '{callee}'", i + 1)); }
                 None => { self.check_expr(arg, Expect::AnyValue); }
             }
         }
@@ -623,10 +606,10 @@ impl<'a> TypeChecker<'a> {
     }
 
     /// Checks an anonymous struct literal `.{ f: v, ... }` against the expected struct type from context.
-    fn check_field_inits(&mut self, inits: &[crate::ast::FieldInit], expect: Expect<'_>) -> Ty {
+    fn check_field_inits(&mut self, inits: &[crate::ast::FieldInit], expect: Expect<'_>, span: Span) -> Ty {
         let Expect::Type(Ty::Struct(id)) = expect else {
             if !matches!(expect, Expect::Type(Ty::Err)) {
-                self.error(self.current_span, "cannot infer struct type for struct literal");
+                self.error(span, "cannot infer struct type for struct literal");
             }
             for init in inits { self.check_expr(&init.value, Expect::AnyValue); }
             return Ty::Err;
@@ -638,7 +621,7 @@ impl<'a> TypeChecker<'a> {
                 self.error(init.pos, format!("duplicate field '{}' in struct literal", init.name));
             }
             if let Some(fty) = fields.get(&init.name) {
-                self.expect_expr(&init.value, fty, init.pos, &format!("field '{}'", init.name));
+                self.expect_expr(&init.value, fty, &format!("field '{}'", init.name));
             } else {
                 self.error(init.pos, format!("unknown field '{}' on '{}'", init.name, self.format_ty(&Ty::Struct(*id))));
                 self.check_expr(&init.value, Expect::AnyValue);
@@ -646,33 +629,33 @@ impl<'a> TypeChecker<'a> {
         }
         for name in fields.keys() {
             if !seen.contains(name) {
-                self.error(self.current_span, format!("missing field '{name}' in '{}'", self.format_ty(&Ty::Struct(*id))));
+                self.error(span, format!("missing field '{name}' in '{}'", self.format_ty(&Ty::Struct(*id))));
             }
         }
         Ty::Struct(*id)
     }
 
-    fn lookup_field(&mut self, base_ty: &Ty, name: &str) -> Ty {
+    fn lookup_field(&mut self, base_ty: &Ty, name: &str, span: Span) -> Ty {
         match base_ty {
             Ty::Struct(id) => self.structs.get(id).and_then(|s| s.fields.get(name)).cloned().unwrap_or_else(|| {
-                self.error(self.current_span, format!("no field '{name}' on '{}'", self.format_ty(base_ty)));
+                self.error(span, format!("no field '{name}' on '{}'", self.format_ty(base_ty)));
                 Ty::Err
             }),
             Ty::Err => Ty::Err,
             other => {
-                self.error(self.current_span, format!("cannot access field '{name}' on '{}'", self.format_ty(other)));
+                self.error(span, format!("cannot access field '{name}' on '{}'", self.format_ty(other)));
                 Ty::Err
             }
         }
     }
 
-    fn index_elem_ty(&mut self, arr_ty: Ty, idx: &Expr) -> Ty {
-        self.expect_expr(idx, &Ty::Int, self.current_span, "array index");
+    fn index_elem_ty(&mut self, arr_ty: Ty, idx: &Expr, span: Span) -> Ty {
+        self.expect_expr(idx, &Ty::Int, "array index");
         match arr_ty {
             Ty::Array(elem, _) => *elem,
             Ty::Err => Ty::Err,
             other => {
-                self.error(self.current_span, format!("cannot index into '{}'", self.format_ty(&other)));
+                self.error(span, format!("cannot index into '{}'", self.format_ty(&other)));
                 Ty::Err
             }
         }
@@ -680,12 +663,12 @@ impl<'a> TypeChecker<'a> {
 
     // ---- Core helpers ----
 
-    /// Checks `expr` against `expected`; records a mismatch error and returns `Ty::Err` on failure.
-    fn expect_expr(&mut self, expr: &Expr, expected: &Ty, span: Span, ctx: &str) -> Ty {
+    /// Checks `expr` against `expected`; records a mismatch error at `expr.span` and returns `Ty::Err` on failure.
+    fn expect_expr(&mut self, expr: &Expr, expected: &Ty, ctx: &str) -> Ty {
         let found = self.check_expr(expr, Expect::Type(expected));
         if !Self::types_match(&found, expected) {
             self.error(
-                span,
+                expr.span,
                 format!("{ctx}: expected '{}', found '{}'", self.format_ty(expected), self.format_ty(&found)),
             );
             return Ty::Err;
@@ -695,8 +678,8 @@ impl<'a> TypeChecker<'a> {
 
     /// Checks two operands against `op_ty` and yields `out_ty` (or `Ty::Err` if either failed).
     fn check_pair(&mut self, l: &Expr, r: &Expr, op_ty: &Ty, out_ty: Ty, ctx: &str) -> Ty {
-        let lt = self.expect_expr(l, op_ty, self.current_span, ctx);
-        let rt = self.expect_expr(r, op_ty, self.current_span, ctx);
+        let lt = self.expect_expr(l, op_ty, ctx);
+        let rt = self.expect_expr(r, op_ty, ctx);
         if lt == Ty::Err || rt == Ty::Err { Ty::Err } else { out_ty }
     }
 

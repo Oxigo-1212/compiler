@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use lrpar::Span;
 
-use crate::ast::{Block, Expr, Function, ItemKind, SelfParam, Stmt, Type};
+use crate::ast::{Block, Expr, ExprKind, Function, ItemKind, SelfParam, Stmt, StmtKind, Type, TypeKind};
 
 pub type DefId = usize;
 
@@ -274,7 +274,7 @@ impl Resolver {
         self.scopes.push(Scope::new(false));
 
         for stmt in &block.stmts {
-            if let Stmt::Item(ItemKind::Function(v)) = stmt {
+            if let StmtKind::Item(ItemKind::Function(v)) = &stmt.kind {
                 let name = v.node.name.clone();
                 let span = v.node.span;
                 let key = (name.clone(), Namespace::Value);
@@ -300,8 +300,8 @@ impl Resolver {
 
     /// Resolves a single statement inside a block.
     fn resolve_stmt(&mut self, stmt: &Stmt) {
-        match stmt {
-            Stmt::Declaration(l) => {
+        match &stmt.kind {
+            StmtKind::Declaration(l) => {
                 // Resolve type and initializer BEFORE declaring `l.name` so
                 // `let x: int = x;` resolves the RHS `x` to the outer binding.
                 self.resolve_type(&l.tpe);
@@ -315,7 +315,7 @@ impl Resolver {
                     self.current_scope_mut().locals.insert(l.name.clone(), l.span);
                 }
             }
-            Stmt::For(var, span, iter, body) => {
+            StmtKind::For(var, span, iter, body) => {
                 // Resolve the iterable in the outer scope before binding `var`.
                 self.resolve_expr(iter);
                 self.scopes.push(Scope::new(false));
@@ -323,19 +323,19 @@ impl Resolver {
                 self.resolve_expr(body);
                 self.scopes.pop();
             }
-            Stmt::While(cond, body) => {
+            StmtKind::While(cond, body) => {
                 self.resolve_expr(cond);
                 self.resolve_expr(body);
             }
-            Stmt::DoWhile(body, cond) => {
+            StmtKind::DoWhile(body, cond) => {
                 self.resolve_expr(body);
                 self.resolve_expr(cond);
             }
-            Stmt::Loop(body) => self.resolve_expr(body),
+            StmtKind::Loop(body) => self.resolve_expr(body),
             // Already registered during the block pre-pass; now walk its body.
-            Stmt::Item(item) => self.resolve_item(item),
-            Stmt::Semi(e) | Stmt::Expr(e) => self.resolve_expr(e),
-            Stmt::Assign(targets, values) => {
+            StmtKind::Item(item) => self.resolve_item(item),
+            StmtKind::Semi(e) | StmtKind::Expr(e) => self.resolve_expr(e),
+            StmtKind::Assign(targets, values) => {
                 for target in targets {
                     self.resolve_expr(target);
                 }
@@ -343,74 +343,74 @@ impl Resolver {
                     self.resolve_expr(value);
                 }
             }
-            Stmt::Break | Stmt::Continue | Stmt::Empty => {}
+            StmtKind::Break | StmtKind::Continue | StmtKind::Empty => {}
         }
     }
 
     /// Resolves names inside an expression in source order.
     fn resolve_expr(&mut self, expr: &Expr) {
-        match expr {
-            Expr::Path(path) => {
+        match &expr.kind {
+            ExprKind::Path(path) => {
                 // Half 1: single-segment lookup; multi-segment paths are handled in Half 2.
                 if let Some(first) = path.segments.first() {
                     self.resolve_name(first, path.pos, Namespace::Value);
                 }
             }
-            Expr::SelfValue(span) => self.resolve_name("self", *span, Namespace::Value),
+            ExprKind::SelfValue(span) => self.resolve_name("self", *span, Namespace::Value),
             // Resolve the base only; field/method lookup depends on types (type checking).
-            Expr::Field(base, _field) => self.resolve_expr(base),
-            Expr::FieldInits(inits) => {
+            ExprKind::Field(base, _field) => self.resolve_expr(base),
+            ExprKind::FieldInits(inits) => {
                 for init in inits {
                     self.resolve_expr(&init.value);
                 }
             }
-            Expr::Array(elems) => {
+            ExprKind::Array(elems) => {
                 for elem in elems {
                     self.resolve_expr(elem);
                 }
             }
-            Expr::Call(callee, args) => {
+            ExprKind::Call(callee, args) => {
                 self.resolve_expr(callee);
                 for arg in args {
                     self.resolve_expr(arg);
                 }
             }
-            Expr::Index(arr, idx) => {
+            ExprKind::Index(arr, idx) => {
                 self.resolve_expr(arr);
                 self.resolve_expr(idx);
             }
-            Expr::Unary(_, operand) => self.resolve_expr(operand),
-            Expr::Binary(left, _, right) | Expr::Range(left, right) => {
+            ExprKind::Unary(_, operand) => self.resolve_expr(operand),
+            ExprKind::Binary(left, _, right) | ExprKind::Range(left, right) => {
                 self.resolve_expr(left);
                 self.resolve_expr(right);
             }
-            Expr::Return(opt_expr) => {
+            ExprKind::Return(opt_expr) => {
                 if let Some(e) = opt_expr {
                     self.resolve_expr(e);
                 }
             }
-            Expr::If(cond, then_branch, else_branch) => {
+            ExprKind::If(cond, then_branch, else_branch) => {
                 self.resolve_expr(cond);
                 self.resolve_expr(then_branch);
                 if let Some(eb) = else_branch {
                     self.resolve_expr(eb);
                 }
             }
-            Expr::Block(block) => self.resolve_block(block),
-            Expr::Lit(_) => {}
+            ExprKind::Block(block) => self.resolve_block(block),
+            ExprKind::Lit(_) => {}
         }
     }
 
-    /// Resolves user-defined type names (`Type::Name`) in `Namespace::Type`.
+    /// Resolves user-defined type names (`TypeKind::Name`) in `Namespace::Type`.
     fn resolve_type(&mut self, ty: &Type) {
-        match ty {
-            Type::Name(path) => {
+        match &ty.kind {
+            TypeKind::Name(path) => {
                 if let Some(first) = path.segments.first() {
                     self.resolve_name(first, path.pos, Namespace::Type);
                 }
             }
-            Type::Array(elem, _size) => self.resolve_type(elem),
-            Type::Int32 | Type::Bool | Type::Str | Type::Void => {}
+            TypeKind::Array(elem, _size) => self.resolve_type(elem),
+            TypeKind::Int32 | TypeKind::Bool | TypeKind::Str | TypeKind::Void => {}
         }
     }
 }

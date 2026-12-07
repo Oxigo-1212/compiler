@@ -162,11 +162,14 @@ A block is used by function and impl bodies, `if` branches, loop bodies and `Blo
 A block is a list of statements plus a separate **tail**: the final expression with no `;`, which is the block's value.
 
 ```rust
-struct Block { stmts: Vec<Stmt>, tail: Option<Box<Expr>> }   // tail None: no value
-Expr::Block(Block)   // a block used as a value
+struct Block { stmts: Vec<Stmt>, tail: Option<Box<Expr>>, span: Span }   // tail None: no value
+struct Expr { kind: ExprKind, span: Span }
+struct Stmt { kind: StmtKind, span: Span }
+ExprKind::Block(Block)   // a block used as a value
 ```
 
-- `Block` is a separate struct (2026-11-16), so a function body can be typed `Block`. The type guarantees that the body is a block, and the semantic pass does not have to check it. `if` branches, loop bodies and `BlockLike` wrap it in `Expr::Block`.
+- `Block` is a separate struct (2026-11-16), so a function body can be typed `Block`. The type guarantees that the body is a block, and the semantic pass does not have to check it. `if` branches, loop bodies and `BlockLike` wrap it in `ExprKind::Block`.
+- `Expr`, `Stmt`, and `Block` each store a `span: Span` property directly on the struct so type checking reports diagnostics at the exact node.
 - The tail is a separate field, not the last list item, so the parser answers "what is this block's value?" once, and every later pass reads the field. rustc instead keeps one list and treats its last item as the value.
 - `{ }` has an empty list and no tail.
 - A block's scope is not stored. Name resolution opens a scope when it enters a `Block` node.
@@ -175,8 +178,8 @@ An expression inside the list is wrapped in a statement variant, because a `Vec`
 
 | Source | Variant | Value |
 |:---|:---|:---|
-| `f();` | `Stmt::Semi(e)` | Discarded |
-| `if a { g(); }`, `{ ... }` (block-like, no `;`) | `Stmt::Expr(e)` | Discarded in the middle; at the end, moved into the tail |
+| `f();` | `StmtKind::Semi(e)` | Discarded |
+| `if a { g(); }`, `{ ... }` (block-like, no `;`) | `StmtKind::Expr(e)` | Discarded in the middle; at the end, moved into the tail |
 | Final `SimpleOperation` (`{ x = 1; 0 }`) | — | Becomes the tail directly |
 
 #### Why the tail has two paths

@@ -4,7 +4,7 @@ Purpose: defines how types are written in UPL and the abstract syntax tree (AST)
 
 Reader: developers of the UPL compiler frontend.
 
-Updated: 2026-12-02.
+Updated: 2026-12-07.
 
 Types are not a level of their own: they are written in `let`, parameters, struct fields and return types. The rule is in `src/specs/parser.y`.
 
@@ -46,6 +46,6 @@ int    bool    str    P    root::geo::Point    [int, 3]    [[int, 2], 4]
 
 ### AST representation
 
-`enum Type { Int32, Bool, Str, Name(Path), Array(Box<Type>, String), Void }`. The `Box` breaks the recursion, because a type cannot contain itself directly. The array size holds raw digits and is range-checked during type checking. The parser never produces `Void`.
+`struct Type { pub kind: TypeKind, pub span: Span }` with `enum TypeKind { Int32, Bool, Str, Name(Path), Array(Box<Type>, String), Void }`. The `Box` breaks the recursion, because a type cannot contain itself directly. `span` records the source range of the type annotation for diagnostics (such as zero-size or out-of-range arrays). The array size holds raw digits and is range-checked during type checking. The parser never produces `Void`.
 
 Since: 2026-11-11

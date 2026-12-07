@@ -4,7 +4,7 @@ Purpose: defines what the symbol table of the UPL compiler is, and what it links
 
 Reader: developers of the UPL compiler frontend.
 
-Updated: 2026-12-04.
+Updated: 2026-12-07.
 
 This page has no `@doc:` tag of its own. Single-file name resolution is implemented in `src/symbol.rs` and called from `src/main.rs` after parsing. It reads the Abstract Syntax Tree (AST) described in [items.md](items.md), [statements.md](statements.md) and [operations.md](operations.md). Multi-file modules (`use`, `export`, `mod`), multi-segment paths, and `impl` target spans are deferred to a later pass.
 
@@ -41,23 +41,38 @@ A link points at a declaration, so each declaration needs an identity. There are
 
 ### Outputs
 
-The symbol table produces a map from each use to what it refers to. Its key is the span of the use. Later phases keep and read it after name resolution has finished.
+The symbol table builds read-only maps during name resolution and exposes them on `Resolver`. Later phases (`TypeChecker` and `TacGen`) borrow `Resolver` instead of repeating scope lookup.
 
-The value says what kind of declaration the use refers to, and carries its identity:
+The output types build on one another in this order:
 
 ```rust
-type DefId = usize;
+pub type DefId = usize;
 
-struct Def {
-    id: DefId,
-    def_kind: DefKind,
-    span: Span,
+pub enum DefKind {
+    Fn,
+    Struct,
+    Const,
+    Static,
+    TopLevelLet,
+    Use,
+    Export,
+    Mod,
 }
 
-enum Res {
-    Local(Span),   // a local binding: parameter, `let` in a block, `for` variable, `self`
-    Item(DefId),   // an item: `fn` (top level or nested), `struct`, `const`, `static`, top-level `let`
-    Err,           // unresolved name; an error is also recorded in `errors`
+pub struct Def {
+    pub def_kind: DefKind,
+    pub span: Span,
+}
+
+pub enum Builtin {
+    Print,
+}
+
+pub enum Res {
+    Local(Span),       // a local binding: parameter, `let` in a block, `for` variable, `self`
+    Item(DefId),       // an item: `fn` (top level or nested), `struct`, `const`, `static`, top-level `let`
+    Builtin(Builtin),  // a built-in value resolved when no local or item shadows it (`print`)
+    Err,               // unresolved name; an error is also recorded in `errors`
 }
 
 pub enum ResolveError {
@@ -66,15 +81,20 @@ pub enum ResolveError {
     DuplicateParameter { name: String, span: Span },
 }
 
-defs: Vec<Def>                  // arena of item definitions, indexed by DefId
-results: HashMap<Span, Res>     // span of a use -> what it refers to
-pub errors: Vec<ResolveError>   // all resolution errors collected during the walk
+// Public output fields on `Resolver`:
+pub defs: Vec<Def>                     // arena of item definitions, indexed by DefId
+pub def_by_span: HashMap<Span, DefId>  // declaration Span of an item -> its DefId
+pub results: HashMap<Span, Res>        // span of a use -> what it refers to
+pub errors: Vec<ResolveError>          // all resolution errors collected during the walk
 ```
 
-- **Variant follows declaration kind:** The `Res` variant follows the kind of declaration, not the place where it is written. A `fn` declared inside a block is `Item`, although only that block can see it. The scope decides who can see a name, and the variant decides how its declaration is identified.
-- **Shared `Local` variant:** Parameters, `let` in a block, `for` variables and `self` share `Local`. They are all identified by a span and visible only inside their function.
-- **Arena metadata:** Each item's metadata (`DefKind` and declaration `Span`) lives once in `defs: Vec<Def>`, indexed by `DefId`. `Function`, `Struct` and `Let` carry a `Span` in `src/ast.rs` so diagnostics can point back to the declaration.
-- **Accumulate-and-continue errors:** When a name cannot be resolved, the resolver records `Res::Err` in `results` and pushes `ResolveError::UnresolvedName` onto `errors`, then continues walking so one run reports every error. `CompileError::from_resolve` in `src/error.rs` translates each `ResolveError` into `CompileError::Resolve` (see [Errors](errors.md#error-report)).
+- **Item arena (`defs`):** Each item's `DefKind` and declaration `Span` live once in `defs: Vec<Def>`. The vector index is the item's `DefId`, so `Def` does not store an `id` field.
+- **Declaration lookup (`def_by_span`):** Maps an item declaration's `Span` (top-level or nested) to its `DefId` in `O(1)`. `TypeChecker` and `TacGen` use it when visiting an item declaration node.
+- **Use lookup (`results`):** Maps each use-site `Span` (`Expr::Path`, `Expr::SelfValue`, `Type::Name`) to a `Res`. `TypeChecker` inspects `defs[id].def_kind` for `Res::Item(id)` to verify whether the target is a struct, function, or variable.
+- **Variant follows declaration kind:** The `Res` variant follows the kind of declaration, not the place where it is written. A `fn` declared inside a block is `Res::Item`, although only that block can see it.
+- **Shared `Local` variant:** Parameters, `let` in a block, `for` variables, and `self` share `Res::Local(Span)`. Each is identified by its declaration span and visible only inside its function.
+- **Built-in fallback (`Builtin`):** `Res::Builtin(Builtin::Print)` resolves calls to `print` in `Namespace::Value` when no local or item defines `print`.
+- **Accumulate-and-continue errors (`errors`):** When a name cannot be resolved, the resolver records `Res::Err` in `results` and pushes `ResolveError::UnresolvedName` onto `errors`, then continues walking so one run reports every error. `CompileError::from_resolve` in `src/error.rs` translates each `ResolveError` into `CompileError::Resolve` (see [Errors](errors.md#error-report)).
 
 ### What it does not do
 
@@ -147,7 +167,8 @@ Name lookup walks the scope stack from top to bottom, then checks the module's i
    - Check `scope.items.get(&(name.to_string(), ns))`. If found, insert `Res::Item(id)` at `results[use_span]` and return.
    - If `scope.is_fn_boundary`, set `crossed_fn_boundary = true`.
 3. **Check the module item table:** Check `self.global_items.get(&(name.to_string(), ns))`. If found, insert `Res::Item(id)` at `results[use_span]` and return.
-4. **Record unresolved:** Insert `Res::Err` at `results[use_span]` and push `ResolveError::UnresolvedName { name, span: use_span }` onto `self.errors`.
+4. **Check built-ins:** If `ns == Namespace::Value` and `name == "print"`, insert `Res::Builtin(Builtin::Print)` at `results[use_span]` and return. Running this check after scopes and `global_items` lets user-defined bindings shadow `print`.
+5. **Record unresolved:** Insert `Res::Err` at `results[use_span]` and push `ResolveError::UnresolvedName { name, span: use_span }` onto `self.errors`.
 
 ### AST walk rules
 
@@ -168,7 +189,7 @@ Each AST node in `src/ast.rs` is walked in this order:
 
 ### Test cases
 
-Automated tests are deferred to a later pass; the initial implementation is only required to compile cleanly. Once tests are added, they must cover these cases:
+Unit tests in `src/typeck.rs` (`typeck::tests`) run `Resolver::resolve` and `TypeChecker::check` together and cover these cases:
 
 - **Parameter and shadowing:** In `fn f(x: int) { let x: int = x; x; }`, the initializer `x` resolves to the parameter `Span`, and the trailing `x` resolves to the `let` `Span`.
 - **Duplicate local in same block:** `fn f() { let x: int = 1; let x: int = 2; }` records `ResolveError::DuplicateDefinition`.

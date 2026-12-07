@@ -4,9 +4,9 @@ Purpose: defines the Three-Address Code (TAC) intermediate representation of the
 
 Reader: developers of the UPL compiler.
 
-Updated: 2026-12-06.
+Updated: 2026-12-07.
 
-This page has no `@doc:` tag of its own. TAC generation runs after type checking ([type-checking.md](type-checking.md)) in `src/tac.rs`. It reads the AST ([items.md](items.md), [statements.md](statements.md), [expressions.md](expressions.md), [operations.md](operations.md)), the name links from `Resolver` ([symbol-table.md](symbol-table.md)), and the resolved types from `TypeChecker` ([type-checking.md](type-checking.md)).
+This page has no `@doc:` tag of its own. TAC generation runs after type checking ([type-checking.md](type-checking.md)) in `src/tac/` (`mod.rs`, `tac.rs`, `lower.rs`, `display.rs`). It reads the AST ([items.md](items.md), [statements.md](statements.md), [expressions.md](expressions.md), [operations.md](operations.md)), the symbol table from `Resolver` ([symbol-table.md](symbol-table.md)), and the resolved types from `TypeChecker` ([type-checking.md](type-checking.md)).
 
 Sections:
 
@@ -31,11 +31,11 @@ An AST represents nested expressions and structured control flow (`if`, `while`,
 
 ```text
 AST (src/ast.rs)
-  └─▶ Resolver (src/symbol.rs)        — results, defs, def_by_span
-        └─▶ TypeChecker (src/typeck.rs) — local_types, item_types, fn_sigs, structs
-              └─▶ TacGen (src/tac.rs)   — TacProgram (flat Vec<Quad> per function)
-                    └─▶ [optional TAC optimizer]
-                          └─▶ Direct JVM bytecode assembler (src/assembler.rs -> .class)
+  └─▶ Resolver (src/symbol/)          — results, symbols, symbol_by_span
+        └─▶ TypeChecker (src/typeck/) — sym_types, sym_mut, fn_sigs
+              └─▶ TacGen (src/tac/)   — TacProgram (flat Vec<Quad> per function)
+                    └─▶ [optional TAC optimizer (src/opt.rs)]
+                          └─▶ Backend codegen (src/llvm/)
 ```
 
 TAC generation assumes both `Resolver` and `TypeChecker` succeeded with no errors.
@@ -119,17 +119,19 @@ pub struct Quad {
 #[derive(Debug, Clone)]
 pub struct TacFunction {
     pub name: String,
-    pub params: Vec<(String, Ty)>,       // unique parameter names and types in order
-    pub ret_ty: Ty,                      // `Ty::Void` when no `-> Type`
-    pub var_types: HashMap<String, Ty>,  // every unique local var (params, lets, for vars) -> Ty
-    pub temp_types: Vec<Ty>,             // indexed by TempId -> Ty
+    pub params: Vec<(String, Ty)>,             // unique parameter names and types in order
+    pub ret_ty: Ty,                            // `Ty::Void` when no `-> Type`
+    pub var_types: HashMap<String, Ty>,        // every unique local var (params, lets, for vars) -> Ty
+    pub var_symbols: HashMap<String, SymbolId>,// unique local var name -> SymbolId in Resolver::symbols
+    pub temp_types: Vec<Ty>,                   // indexed by TempId -> Ty
     pub quads: Vec<Quad>,
 }
 
 #[derive(Debug, Clone)]
 pub struct TacProgram {
-    pub globals: Vec<(String, Ty)>,      // module-level const / static / top-level let
-    pub init_quads: Vec<Quad>,           // module-level initializer instructions
+    pub globals: Vec<(String, Ty)>,               // module-level const / static / top-level let
+    pub global_symbols: HashMap<String, SymbolId>,// unique global name -> SymbolId in Resolver::symbols
+    pub init_quads: Vec<Quad>,                    // module-level initializer instructions
     pub init_temp_types: Vec<Ty>,
     pub functions: Vec<TacFunction>,
 }
@@ -141,18 +143,18 @@ pub struct TacProgram {
 
 Two variables named `x` declared in different scopes (for example, a parameter `x` and a shadowed `let x` inside a block, or two `let x` declarations in sibling blocks) must not share the same TAC identifier.
 
-Because `Resolver` already links every use to its declaration identity (`Res::Local(decl_span)` or `Res::Item(def_id)`), `TacGen` assigns each declaration a unique internal name:
+Because `Resolver` links every use to its unified `SymbolId` (`Res::Symbol(id)`), `TacGen` assigns each declaration a unique internal name keyed by `SymbolId`:
 
-- **Local bindings (`Parameter`, `Stmt::Declaration`, `Stmt::For`):** Keyed by declaration `Span` in `local_names: HashMap<Span, String>`. Each declaration receives `<source_name>_<counter>` (such as `x_0`, `x_1`). At every `Expr::Path(p)`, `TacGen` reads `Res::Local(decl_span)` from `resolver.results[&p.pos]` and emits `Operand::Var(local_names[&decl_span])`.
-- **Module-level variables (`Const`, `Static`, top-level `Let`):** Keyed by `DefId` in `global_names: HashMap<DefId, String>` (for example `g_<name>_<def_id>`).
-- **Nested functions:** Because nested functions in UPL cannot capture outer locals (see [Function boundary and `self`](symbol-table.md#function-boundary-and-self)), each nested `fn` is lifted into `TacProgram.functions` under a unique name keyed by its `DefId` (such as `<outer>$<inner>_<def_id>`).
+- **Local bindings (`Parameter`, `StmtKind::Declaration`, `StmtKind::For`):** Keyed by `SymbolId` in `local_names: HashMap<SymbolId, String>`. Each declaration receives `<source_name>_<counter>` (such as `x_0`, `x_1`), and `var_symbols` records the reverse mapping back to `SymbolId`. At every `ExprKind::Ident`, `TacGen` reads `Res::Symbol(id)` from `resolver.results[&expr.span]` and emits `Operand::Var(local_names[&id])`.
+- **Module-level variables (`Const`, `Static`, top-level `Let`):** Keyed by `SymbolId` in `global_names: HashMap<SymbolId, String>` (for example `g_<name>_<id>`), with the reverse mapping stored in `global_symbols`.
+- **Nested functions:** Because nested functions in UPL cannot capture outer locals (see [Function boundary](symbol-table.md#function-boundary)), each nested `fn` is lifted into `TacProgram.functions` under a unique name keyed by its `SymbolId` (such as `<outer>$<inner>_<id>`).
 
 ### Retained type information
 
-JVM bytecode generation needs the type of every operand (for example, choosing `println(I)V` vs `println(Z)V` for `Print`, or building JVM method descriptors):
+Backend code generation needs the type of every operand (for example, selecting `int`, `bool`, or `str` print formatting and building function signatures):
 
 - Literal operands carry their type directly (`Int` -> `Ty::Int`, `Bool` -> `Ty::Bool`, `Str` -> `Ty::Str`).
-- Every `Operand::Var(name)` has its `Ty` stored in `TacFunction.var_types` (copied from `TypeChecker.local_types`) or `TacProgram.globals` (copied from `TypeChecker.item_types`).
+- Every `Operand::Var(name)` has its `Ty` stored in `TacFunction.var_types` or `TacProgram.globals` (copied from `TypeChecker.sym_types`).
 - Every `Operand::Temp(id)` records its `Ty` in `TacFunction.temp_types[id]` when allocated by `new_temp(ty)`.
 
 ## Textual format
@@ -291,7 +293,7 @@ L_end:
 
 | AST `Stmt` | Lowering rule |
 |:---|:---|
-| `Stmt::Declaration(l)` | Evaluate `v = gen_expr(&l.value)`, register unique var name for `l.span` with `var_types[name] = local_types[&l.span]`, emit `Assign(v -> var)`. |
+| `StmtKind::Declaration(l)` | Evaluate `v = gen_expr(&l.value)`, look up `sym_id = resolver.symbol_by_span[&l.span]`, register unique var name with `var_types[name] = sym_types[&sym_id]` and `var_symbols[name] = sym_id`, emit `Assign(v -> var)`. |
 | `Stmt::Assign(targets, values)` | If `targets.len() == 1`, evaluate `values[0]` and emit `Assign` into `targets[0]`. If `targets.len() > 1`, evaluate **all** `values` into fresh temporaries first, then emit `Assign` into each target left to right so `a, b = b, a;` swaps correctly (see [Assignment](statements.md#assignment)). |
 | `Stmt::While(cond, body)` | Push `(L_start, L_end)` onto `loop_stack`; emit `L_start:`, eval `cond`, `ifFalse c goto L_end`, lower `body`, `goto L_start`, `L_end:`; pop `loop_stack`. |
 | `Stmt::DoWhile(body, cond)` | Push `(L_cond, L_end)` onto `loop_stack`; emit `L_start:`, lower `body`, `L_cond:`, eval `cond`, `if c goto L_start`, `L_end:`; pop `loop_stack`. |
@@ -347,7 +349,7 @@ Tests for TAC generation must cover at least these cases:
 ## Design reasons
 
 - **Explicit `Quad { op, arg1, arg2, result }` struct.** Matches Dragon Book Section 6.2 directly, makes textual and tabular reporting trivial, and keeps TAC optimization passes uniform because every pass inspects one `Vec<Quad>`.
-- **Scope-unique names derived from `Resolver` identities.** Using declaration `Span`s and `DefId`s eliminates lexical scopes from TAC completely: optimization passes and JVM local slot allocation never need to track block nesting.
+- **Scope-unique names derived from `Resolver` identities.** Keying every local, global, and nested function by its `SymbolId` eliminates lexical scopes from TAC completely: optimization passes and backend slot allocation never need to track block nesting.
 - **Retained type tables on `TacFunction`.** Carrying `var_types` and `temp_types` alongside `quads` gives bytecode generation the exact type of every operand (needed for JVM descriptors, stack slots, and `PrintStream.println` overloads) without querying the AST again.
 - **Symbolic labels (`LabelId`).** Separating TAC optimization from bytecode emission lets TAC optimizations delete or rewrite instructions freely; the assembler resolves binary jump offsets in a single backpatching pass afterward (see [JVM bytecode assembler](assembler.md#label-backpatching)).
 - **Lifting nested functions.** Because UPL nested functions do not capture outer locals, lifting them to top-level `TacFunction` entries reuses the exact same `Param`/`Call`/`Return` lowering as ordinary functions.

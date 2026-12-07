@@ -4,9 +4,9 @@ Purpose: defines the Three-Address Code (TAC) optimization phase that transforms
 
 Reader: developers of the UPL compiler.
 
-Updated: 2026-12-06.
+Updated: 2026-12-07.
 
-This page has no `@doc:` tag of its own. Optimization runs between TAC generation ([tac.md](tac.md)) and bytecode assembly ([assembler.md](assembler.md)). It mutates `TacProgram` in place, preserving observable runtime behavior while reducing instruction count and JVM local variable slots.
+This page has no `@doc:` tag of its own. Optimization runs between TAC generation ([tac.md](tac.md)) and backend code generation (`src/llvm/`). It mutates `TacProgram` in place, preserving observable runtime behavior while reducing instruction count and local variable slots.
 
 Sections:
 
@@ -31,11 +31,11 @@ TAC generated directly from the AST ([tac.md](tac.md)) emits fresh temporaries f
 
 ```text
 AST (src/ast.rs)
-  └─▶ Resolver (src/symbol.rs)
-        └─▶ TypeChecker (src/typeck.rs)
-              └─▶ TacGen (src/tac.rs)
+  └─▶ Resolver (src/symbol/)
+        └─▶ TypeChecker (src/typeck/)
+              └─▶ TacGen (src/tac/)
                     └─▶ opt::optimize (src/opt.rs)
-                          └─▶ Assembler (src/assembler.rs) ──▶ <ClassName>.class
+                          └─▶ LLVM backend (src/llvm/) ──▶ native executable
 ```
 
 ### Fixed-point driver

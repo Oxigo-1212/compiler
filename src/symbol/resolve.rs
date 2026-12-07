@@ -1,120 +1,42 @@
-use std::collections::HashMap;
-
 use lrpar::Span;
 
 use crate::ast::{Block, Expr, ExprKind, Function, ItemKind, Stmt, StmtKind};
 
-pub type DefId = usize;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DefKind {
-    Fn,
-    Const,
-    Static,
-    TopLevelLet,
-}
-
-#[derive(Debug)]
-pub struct Def {
-    pub def_kind: DefKind,
-    pub span: Span,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Builtin {
-    Print,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Res {
-    Local(Span),
-    Item(DefId),
-    Builtin(Builtin),
-    Err,
-}
-
-/// Name-resolution errors collected during the walk, converted to `CompileError` in `error.rs`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResolveError {
-    UnresolvedName { name: String, span: Span },
-    DuplicateDefinition { name: String, span: Span },
-    DuplicateParameter { name: String, span: Span },
-}
-
-pub struct Resolver {
-    pub defs: Vec<Def>,
-    /// Maps an item declaration's `Span` (top-level or nested) to its `DefId`
-    /// so later passes (`typeck`, `tac`) can look up any item's `DefId` in O(1).
-    pub def_by_span: HashMap<Span, DefId>,
-    global_items: HashMap<String, DefId>,
-    scopes: Vec<Scope>,
-    pub results: HashMap<Span, Res>,
-    pub errors: Vec<ResolveError>,
-}
-
-struct Scope {
-    locals: HashMap<String, Span>,
-    items: HashMap<String, DefId>,
-    is_fn_boundary: bool,
-}
-
-impl Scope {
-    /// Creates an empty lexical scope.
-    /// Set `is_fn_boundary = true` on a function's parameter scope so nested
-    /// functions cannot capture outer local bindings.
-    fn new(is_fn_boundary: bool) -> Self {
-        Self {
-            locals: HashMap::new(),
-            items: HashMap::new(),
-            is_fn_boundary,
-        }
-    }
-}
+use super::{Builtin, Res, ResolveError, Resolver, Scope, Symbol, SymbolId, SymbolKind};
 
 impl Resolver {
-    /// Creates an empty resolver ready to walk a parsed file's top-level items.
-    pub fn new() -> Self {
-        Self {
-            defs: Vec::new(),
-            def_by_span: HashMap::new(),
-            global_items: HashMap::new(),
-            scopes: Vec::new(),
-            results: HashMap::new(),
-            errors: Vec::new(),
-        }
-    }
+    // ---- Symbol and scope helpers ----
 
-    /// Runs two-pass name resolution over a single file's top-level items:
-    /// 1. Collect all top-level item declarations into `global_items` (order-independent).
-    /// 2. Walk every item's initializers and function bodies to link uses.
-    pub fn resolve(&mut self, items: &[ItemKind]) {
-        self.collect_items(items);
-        for item in items {
-            self.resolve_item(item);
-        }
-    }
-
-    // ---- Def and scope helpers ----
-
-    /// Allocates a new `DefId` in `defs` and returns its index.
-    fn alloc_def(&mut self, def_kind: DefKind, span: Span) -> DefId {
-        let id = self.defs.len();
-        self.defs.push(Def { def_kind, span });
-        self.def_by_span.insert(span, id);
+    /// Appends a new `Symbol` to `symbols` and returns its `SymbolId`.
+    fn alloc_symbol(&mut self, name: String, kind: SymbolKind, scope: String, span: Span) -> SymbolId {
+        let id = self.symbols.len();
+        self.symbols.push(Symbol { id, name, kind, scope, span });
+        self.symbol_by_span.insert(span, id);
         id
+    }
+
+    /// Pushes a new lexical scope with a unique `"S<n>"` identifier onto `scopes`.
+    fn push_scope(&mut self, is_fn_boundary: bool) {
+        let id = format!("S{}", self.next_scope_id);
+        self.next_scope_id += 1;
+        self.scopes.push(Scope::new(id, is_fn_boundary));
+    }
+
+    fn current_scope_id(&self) -> String {
+        self.scopes.last().expect("no active scope").id.clone()
     }
 
     fn current_scope_mut(&mut self) -> &mut Scope {
         self.scopes.last_mut().expect("no active scope")
     }
 
-    /// Registers a top-level item in `global_items`, recording an error on duplicate names.
-    fn register_global(&mut self, name: String, def_kind: DefKind, span: Span) {
+    /// Registers a top-level item in `global_items` under scope `"S0"`, recording an error on duplicates.
+    fn register_global(&mut self, name: String, kind: SymbolKind, span: Span) {
         if self.global_items.contains_key(&name) {
             self.errors.push(ResolveError::DuplicateDefinition { name, span });
             return;
         }
-        let id = self.alloc_def(def_kind, span);
+        let id = self.alloc_symbol(name.clone(), kind, "S0".to_string(), span);
         self.global_items.insert(name, id);
     }
 
@@ -132,13 +54,13 @@ impl Resolver {
 
         for scope in self.scopes.iter().rev() {
             if !crossed_fn_boundary {
-                if let Some(&span) = scope.locals.get(name) {
-                    self.results.insert(use_span, Res::Local(span));
+                if let Some(&id) = scope.locals.get(name) {
+                    self.results.insert(use_span, Res::Symbol(id));
                     return;
                 }
             }
             if let Some(&id) = scope.items.get(name) {
-                self.results.insert(use_span, Res::Item(id));
+                self.results.insert(use_span, Res::Symbol(id));
                 return;
             }
             if scope.is_fn_boundary {
@@ -147,7 +69,7 @@ impl Resolver {
         }
 
         if let Some(&id) = self.global_items.get(name) {
-            self.results.insert(use_span, Res::Item(id));
+            self.results.insert(use_span, Res::Symbol(id));
             return;
         }
 
@@ -165,21 +87,21 @@ impl Resolver {
 
     // ---- Pass 1: top-level item collection ----
 
-    /// Populates `global_items` and `defs` for every top-level item before walking bodies.
-    fn collect_items(&mut self, items: &[ItemKind]) {
+    /// Populates `global_items` and `symbols` for every top-level item before walking bodies.
+    pub(super) fn collect_items(&mut self, items: &[ItemKind]) {
         for item in items {
             match item {
                 ItemKind::Function(func) => {
-                    self.register_global(func.name.clone(), DefKind::Fn, func.span);
+                    self.register_global(func.name.clone(), SymbolKind::Fn, func.span);
                 }
                 ItemKind::Const(l) => {
-                    self.register_global(l.name.clone(), DefKind::Const, l.span);
+                    self.register_global(l.name.clone(), SymbolKind::Const, l.span);
                 }
                 ItemKind::Static(l) => {
-                    self.register_global(l.name.clone(), DefKind::Static, l.span);
+                    self.register_global(l.name.clone(), SymbolKind::Static, l.span);
                 }
                 ItemKind::Let(l) => {
-                    self.register_global(l.name.clone(), DefKind::TopLevelLet, l.span);
+                    self.register_global(l.name.clone(), SymbolKind::TopLevelLet, l.span);
                 }
             }
         }
@@ -188,7 +110,7 @@ impl Resolver {
     // ---- Pass 2: AST walk ----
 
     /// Resolves names inside an item's initializer or function body.
-    fn resolve_item(&mut self, item: &ItemKind) {
+    pub(super) fn resolve_item(&mut self, item: &ItemKind) {
         match item {
             ItemKind::Function(func) => self.resolve_function(func),
             ItemKind::Const(l) | ItemKind::Static(l) | ItemKind::Let(l) => {
@@ -201,7 +123,8 @@ impl Resolver {
     /// Pushes a parameter scope with `is_fn_boundary = true`, declares each parameter
     /// (erroring on duplicate parameter names), then walks the body.
     fn resolve_function(&mut self, func: &Function) {
-        self.scopes.push(Scope::new(true));
+        self.push_scope(true);
+        let scope_id = self.current_scope_id();
 
         for param in &func.parameters {
             if self.current_scope_mut().locals.contains_key(&param.name) {
@@ -210,7 +133,13 @@ impl Resolver {
                     span: param.span,
                 });
             } else {
-                self.current_scope_mut().locals.insert(param.name.clone(), param.span);
+                let id = self.alloc_symbol(
+                    param.name.clone(),
+                    SymbolKind::Param,
+                    scope_id.clone(),
+                    param.span,
+                );
+                self.current_scope_mut().locals.insert(param.name.clone(), id);
             }
         }
 
@@ -225,7 +154,8 @@ impl Resolver {
     /// 3. Walk statements in source order, then the optional tail expression.
     /// 4. Pop the scope.
     fn resolve_block(&mut self, block: &Block) {
-        self.scopes.push(Scope::new(false));
+        self.push_scope(false);
+        let scope_id = self.current_scope_id();
 
         for stmt in &block.stmts {
             if let StmtKind::Item(ItemKind::Function(func)) = &stmt.kind {
@@ -234,7 +164,7 @@ impl Resolver {
                 if self.current_scope_mut().items.contains_key(&name) {
                     self.errors.push(ResolveError::DuplicateDefinition { name, span });
                 } else {
-                    let id = self.alloc_def(DefKind::Fn, span);
+                    let id = self.alloc_symbol(name.clone(), SymbolKind::Fn, scope_id.clone(), span);
                     self.current_scope_mut().items.insert(name, id);
                 }
             }
@@ -264,14 +194,18 @@ impl Resolver {
                         span: l.span,
                     });
                 } else {
-                    self.current_scope_mut().locals.insert(l.name.clone(), l.span);
+                    let scope_id = self.current_scope_id();
+                    let id = self.alloc_symbol(l.name.clone(), SymbolKind::Local, scope_id, l.span);
+                    self.current_scope_mut().locals.insert(l.name.clone(), id);
                 }
             }
             StmtKind::For(var, span, iter, body) => {
                 // Resolve the iterable in the outer scope before binding `var`.
                 self.resolve_expr(iter);
-                self.scopes.push(Scope::new(false));
-                self.current_scope_mut().locals.insert(var.clone(), *span);
+                self.push_scope(false);
+                let scope_id = self.current_scope_id();
+                let id = self.alloc_symbol(var.clone(), SymbolKind::Local, scope_id, *span);
+                self.current_scope_mut().locals.insert(var.clone(), id);
                 self.resolve_expr(body);
                 self.scopes.pop();
             }

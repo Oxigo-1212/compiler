@@ -124,7 +124,6 @@ Because items in a module may refer to each other in any order (for example, `fn
 | `TypeKind::Int32` | `Ty::Int` | None |
 | `TypeKind::Bool` | `Ty::Bool` | None |
 | `TypeKind::Str` | `Ty::Str` | None |
-| `TypeKind::Void` | `Ty::Void` | None |
 | `TypeKind::Array(elem, raw_size)` | `Ty::Array(Box::new(ty), n)` | Lower `elem` and parse `raw_size` as `u64`. Error on size `0` or out-of-range size, returning `Ty::Err`. |
 
 ### Statements

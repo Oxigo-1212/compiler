@@ -219,7 +219,6 @@ fn _format_type(ty: &Type) -> String {
         TypeKind::Int32 => "int".to_string(),
         TypeKind::Bool => "bool".to_string(),
         TypeKind::Str => "str".to_string(),
-        TypeKind::Void => "void".to_string(),
         TypeKind::Array(elem, size) => format!("[{}, {size}]", _format_type(elem)),
     }
 }

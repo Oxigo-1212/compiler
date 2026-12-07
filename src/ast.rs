@@ -12,7 +12,6 @@ pub enum TypeKind {
     Bool,
     Str,
     Array(Box<Type>, String), // Size is raw digits, checked in type checking.
-    Void,
 }
 
 #[derive(Debug)]

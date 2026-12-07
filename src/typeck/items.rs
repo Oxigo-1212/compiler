@@ -45,7 +45,6 @@ impl<'a> TypeChecker<'a> {
             TypeKind::Int32 => Ty::Int,
             TypeKind::Bool => Ty::Bool,
             TypeKind::Str => Ty::Str,
-            TypeKind::Void => Ty::Void,
             TypeKind::Array(elem, raw_size) => {
                 let elem_ty = self.lower_type(elem);
                 match raw_size.parse::<u64>() {

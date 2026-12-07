@@ -125,7 +125,6 @@ fn format_ty(ty: &Ty) -> String {
     match ty {
         Ty::Int => "int".into(), Ty::Bool => "bool".into(), Ty::Str => "str".into(),
         Ty::Void => "void".into(), Ty::Never => "never".into(), Ty::Range => "range".into(),
-        Ty::Struct(id) => format!("struct#{id}"),
         Ty::Array(el, n) => format!("[{}, {n}]", format_ty(el)),
         Ty::Err => "<error>".into(),
     }
@@ -304,30 +303,31 @@ impl<'a> TacGen<'a> {
     pub fn generate(mut self, items: &[ItemKind]) -> TacProgram {
         for item in items {
             match item {
-                ItemKind::Function(v) => {
-                    if let Some(&id) = self.resolver.def_by_span.get(&v.node.span) {
-                        self.fn_names.insert(id, v.node.name.clone());
+                ItemKind::Function(func) => {
+                    if let Some(&id) = self.resolver.def_by_span.get(&func.span) {
+                        self.fn_names.insert(id, func.name.clone());
                     }
                 }
-                ItemKind::Const(v) | ItemKind::Static(v) => self.register_global(&v.node),
-                ItemKind::Let(l) => self.register_global(l),
-                _ => {}
+                ItemKind::Const(l) | ItemKind::Static(l) | ItemKind::Let(l) => {
+                    self.register_global(l);
+                }
             }
         }
 
         let mut init = FnBuilder::new("init".into());
         for item in items {
             match item {
-                ItemKind::Const(v) | ItemKind::Static(v) => self.lower_global_init(&mut init, &v.node),
-                ItemKind::Let(l) => self.lower_global_init(&mut init, l),
-                _ => {}
+                ItemKind::Const(l) | ItemKind::Static(l) | ItemKind::Let(l) => {
+                    self.lower_global_init(&mut init, l);
+                }
+                ItemKind::Function(_) => {}
             }
         }
 
         for item in items {
-            if let ItemKind::Function(v) = item {
-                let func = self.lower_function(&v.node);
-                self.functions.push(func);
+            if let ItemKind::Function(func) = item {
+                let lowered = self.lower_function(func);
+                self.functions.push(lowered);
                 self.functions.append(&mut self.lifted);
             }
         }
@@ -387,9 +387,9 @@ impl<'a> TacGen<'a> {
     fn gen_block(&mut self, b: &mut FnBuilder, block: &Block, need_value: bool) -> Option<Operand> {
         // Pre-register nested `fn` names in this block before lowering any bodies.
         for stmt in &block.stmts {
-            if let StmtKind::Item(ItemKind::Function(v)) = &stmt.kind {
-                if let Some(&id) = self.resolver.def_by_span.get(&v.node.span) {
-                    self.fn_names.insert(id, format!("{}${}_{id}", b.fn_name, v.node.name));
+            if let StmtKind::Item(ItemKind::Function(func)) = &stmt.kind {
+                if let Some(&id) = self.resolver.def_by_span.get(&func.span) {
+                    self.fn_names.insert(id, format!("{}${}_{id}", b.fn_name, func.name));
                 }
             }
         }
@@ -423,8 +423,8 @@ impl<'a> TacGen<'a> {
             }
             StmtKind::Assign(targets, values) => {
                 if targets.len() == 1 {
-                    if let (ExprKind::Path(p), Some(val)) = (&targets[0].kind, self.gen_expr(b, &values[0], true)) {
-                        if let Some(dest) = self.resolve_path(b, p.pos) { b.emit(Quad::assign(dest, val)); }
+                    if let (ExprKind::Ident(_), Some(val)) = (&targets[0].kind, self.gen_expr(b, &values[0], true)) {
+                        if let Some(dest) = self.resolve_ident(b, targets[0].span) { b.emit(Quad::assign(dest, val)); }
                     }
                     return;
                 }
@@ -436,8 +436,8 @@ impl<'a> TacGen<'a> {
                     Some(t)
                 }).collect();
                 for (target, rhs) in targets.iter().zip(temps) {
-                    if let (ExprKind::Path(p), Some(t)) = (&target.kind, rhs) {
-                        if let Some(dest) = self.resolve_path(b, p.pos) { b.emit(Quad::assign(dest, t)); }
+                    if let (ExprKind::Ident(_), Some(t)) = (&target.kind, rhs) {
+                        if let Some(dest) = self.resolve_ident(b, target.span) { b.emit(Quad::assign(dest, t)); }
                     }
                 }
             }
@@ -479,7 +479,7 @@ impl<'a> TacGen<'a> {
             StmtKind::Break => if let Some(&(_, l_break)) = b.loop_stack.last() { b.emit(Quad::goto(l_break)); },
             StmtKind::Continue => if let Some(&(l_cont, _)) = b.loop_stack.last() { b.emit(Quad::goto(l_cont)); },
             StmtKind::Semi(e) | StmtKind::Expr(e) => { self.gen_expr(b, e, false); }
-            StmtKind::Item(ItemKind::Function(v)) => { let f = self.lower_function(&v.node); self.lifted.push(f); }
+            StmtKind::Item(ItemKind::Function(func)) => { let f = self.lower_function(func); self.lifted.push(f); }
             StmtKind::Item(_) | StmtKind::Empty => {}
         }
     }
@@ -491,7 +491,7 @@ impl<'a> TacGen<'a> {
             ExprKind::Lit(Literal::Int(raw)) => raw.parse::<i32>().ok().map(Operand::Int),
             ExprKind::Lit(Literal::Bool(v)) => Some(Operand::Bool(*v)),
             ExprKind::Lit(Literal::Str(s)) => Some(Operand::Str(s.clone())),
-            ExprKind::Path(p) => self.resolve_path(b, p.pos),
+            ExprKind::Ident(_) => self.resolve_ident(b, expr.span),
             ExprKind::Unary(UnOp::Neg, operand) => {
                 if let ExprKind::Lit(Literal::Int(raw)) = &operand.kind {
                     return format!("-{raw}").parse::<i32>().ok().map(Operand::Int);
@@ -591,8 +591,8 @@ impl<'a> TacGen<'a> {
     /// Lowers built-in `print` and user function calls, evaluating all arguments
     /// before emitting `Param` quads so nested calls never interleave.
     fn gen_call(&mut self, b: &mut FnBuilder, callee: &Expr, args: &[Expr]) -> Option<Operand> {
-        let ExprKind::Path(path) = &callee.kind else { return None };
-        match self.resolver.results.get(&path.pos).copied() {
+        let ExprKind::Ident(ident) = &callee.kind else { return None };
+        match self.resolver.results.get(&callee.span).copied() {
             Some(Res::Builtin(Builtin::Print)) => {
                 if let Some(val) = args.first().and_then(|a| self.gen_expr(b, a, true)) { b.emit(Quad::print(val)); }
                 None
@@ -601,7 +601,7 @@ impl<'a> TacGen<'a> {
                 // Evaluate all args before emitting `Param` so nested calls stay contiguous.
                 let vals: Vec<_> = args.iter().filter_map(|a| self.gen_expr(b, a, true)).collect();
                 for v in &vals { b.emit(Quad::param(v.clone())); }
-                let name = self.fn_names.get(&id).cloned().unwrap_or_else(|| path.segments.join("::"));
+                let name = self.fn_names.get(&id).cloned().unwrap_or_else(|| ident.clone());
                 let ret_ty = self.checker.fn_sigs.get(&id).map_or(Ty::Void, |s| s.ret.clone());
                 let dest = (ret_ty != Ty::Void).then(|| b.new_temp(ret_ty));
                 b.emit(Quad::call(name, vals.len(), dest.clone()));
@@ -612,7 +612,7 @@ impl<'a> TacGen<'a> {
     }
 
     /// Maps a name-use `Span` through `Resolver.results` to its unique local or global `Var`.
-    fn resolve_path(&self, b: &FnBuilder, use_span: Span) -> Option<Operand> {
+    fn resolve_ident(&self, b: &FnBuilder, use_span: Span) -> Option<Operand> {
         match self.resolver.results.get(&use_span).copied() {
             Some(Res::Local(s)) => b.local_names.get(&s).cloned().map(Operand::Var),
             Some(Res::Item(id)) => self.global_names.get(&id).cloned().map(Operand::Var),

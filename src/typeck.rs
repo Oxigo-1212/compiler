@@ -1,10 +1,10 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use lrpar::Span;
 
 use crate::ast::{
-    BinOp, Block, Expr, ExprKind, Function, ItemKind, Let, Literal, Mut, SelfParam, Stmt, StmtKind,
-    Type, TypeKind, UnOp,
+    BinOp, Block, Expr, ExprKind, Function, ItemKind, Let, Literal, Mut, Stmt, StmtKind, Type,
+    TypeKind, UnOp,
 };
 use crate::symbol::{Builtin, DefId, DefKind, Res, Resolver};
 
@@ -17,23 +17,14 @@ pub enum Ty {
     Void,
     Never,
     Range,
-    Struct(DefId),
     Array(Box<Ty>, u64),
     Err,
 }
 
 #[derive(Debug, Clone)]
 pub struct FnSig {
-    pub self_struct: Option<DefId>,
     pub params: Vec<Ty>,
     pub ret: Ty,
-}
-
-#[derive(Debug, Clone)]
-pub struct StructInfo {
-    pub name: String,
-    pub fields: HashMap<String, Ty>,
-    pub methods: HashMap<String, FnSig>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,9 +36,9 @@ pub struct TypeError {
 /// How the surrounding context uses an expression's value.
 #[derive(Clone, Copy)]
 enum Expect<'t> {
-    Stmt,          // value discarded (Stmt::Semi, Stmt::Expr, void block tail)
-    AnyValue,      // value needed, no fixed expected type (print arg, `==` LHS)
-    Type(&'t Ty),  // value must match this concrete type
+    Stmt,         // value discarded (Stmt::Semi, Stmt::Expr, void block tail)
+    AnyValue,     // value needed, no fixed expected type (print arg, `==` LHS)
+    Type(&'t Ty), // value must match this concrete type
 }
 
 pub struct TypeChecker<'a> {
@@ -58,11 +49,8 @@ pub struct TypeChecker<'a> {
     pub item_types: HashMap<DefId, Ty>,
     pub item_mut: HashMap<DefId, bool>,
     pub fn_sigs: HashMap<DefId, FnSig>,
-    pub structs: HashMap<DefId, StructInfo>,
     pub errors: Vec<TypeError>,
 
-    struct_by_name: HashMap<String, DefId>,
-    accepted_methods: HashSet<Span>,
     current_ret: Option<Ty>,
     loop_depth: usize,
 }
@@ -78,10 +66,7 @@ impl<'a> TypeChecker<'a> {
             item_types: HashMap::new(),
             item_mut: HashMap::new(),
             fn_sigs: HashMap::new(),
-            structs: HashMap::new(),
             errors: Vec::new(),
-            struct_by_name: HashMap::new(),
-            accepted_methods: HashSet::new(),
             current_ret: None,
             loop_depth: 0,
         }
@@ -98,7 +83,7 @@ impl<'a> TypeChecker<'a> {
     /// Verifies that a runnable program defines `fn main()` with no parameters and `void` return.
     pub fn check_main(&mut self, items: &[ItemKind]) {
         let main_fn = items.iter().find_map(|item| match item {
-            ItemKind::Function(v) if v.node.name == "main" => Some(&v.node),
+            ItemKind::Function(func) if func.name == "main" => Some(func),
             _ => None,
         });
         let Some(func) = main_fn else {
@@ -119,65 +104,24 @@ impl<'a> TypeChecker<'a> {
 
     // ---- Pass 1: collect signatures and item types ----
 
-    /// Pass 1: registers struct shells, fields, function/method signatures, and module variable types.
+    /// Pass 1: registers function signatures and top-level variable types.
     fn collect_items(&mut self, items: &[ItemKind]) {
-        // 1a: struct shells first so structs and impls can appear in any order.
-        for item in items {
-            if let ItemKind::Struct(v) = item {
-                let s = &v.node;
-                if let Some(&id) = self.resolver.def_by_span.get(&s.span) {
-                    self.struct_by_name.insert(s.id.clone(), id);
-                    self.structs.insert(id, StructInfo { name: s.id.clone(), fields: HashMap::new(), methods: HashMap::new() });
-                }
-            }
-        }
-
-        // 1b: struct fields, fn signatures, module variables, and impl methods.
         for item in items {
             match item {
-                ItemKind::Struct(v) => {
-                    let s = &v.node;
-                    let Some(&id) = self.resolver.def_by_span.get(&s.span) else { continue };
-                    let mut fields = HashMap::new();
-                    for f in &s.field {
-                        let ty = self.lower_type(&f.node.field_type);
-                        if fields.insert(f.node.id.clone(), ty).is_some() {
-                            self.error(f.node.span, format!("duplicate field '{}' in struct '{}'", f.node.id, s.id));
-                        }
-                    }
-                    self.structs.get_mut(&id).unwrap().fields = fields;
-                }
-                ItemKind::Function(v) => {
-                    if let Some(&id) = self.resolver.def_by_span.get(&v.node.span) {
-                        let sig = self.build_fn_sig(&v.node, None);
+                ItemKind::Function(func) => {
+                    if let Some(&id) = self.resolver.def_by_span.get(&func.span) {
+                        let sig = self.build_fn_sig(func);
                         self.fn_sigs.insert(id, sig);
                     }
                 }
-                ItemKind::Const(v) => self.collect_global(&v.node, false),
-                ItemKind::Static(v) => self.collect_global(&v.node, matches!(v.node.mutability, Mut::Mut)),
+                ItemKind::Const(l) => self.collect_global(l, false),
+                ItemKind::Static(l) => self.collect_global(l, matches!(l.mutability, Mut::Mut)),
                 ItemKind::Let(l) => self.collect_global(l, matches!(l.mutability, Mut::Mut)),
-                ItemKind::Impl(imp) => {
-                    let Some(&struct_id) = self.struct_by_name.get(&imp.id) else {
-                        self.error(imp.span, format!("impl for unknown struct '{}'", imp.id));
-                        continue;
-                    };
-                    for m in &imp.methods {
-                        let sig = self.build_fn_sig(&m.node, Some(struct_id));
-                        let methods = &mut self.structs.get_mut(&struct_id).unwrap().methods;
-                        if methods.contains_key(&m.node.name) {
-                            self.error(m.node.span, format!("duplicate method '{}' in impl '{}'", m.node.name, imp.id));
-                        } else {
-                            methods.insert(m.node.name.clone(), sig);
-                            self.accepted_methods.insert(m.node.span);
-                        }
-                    }
-                }
-                ItemKind::Use(_, _) | ItemKind::Export(_, _) | ItemKind::Mod(_) => {}
             }
         }
     }
 
-    /// Records a module-level `let`/`const`/`static` variable's type and mutability.
+    /// Records a top-level `let`/`const`/`static` variable's type and mutability.
     fn collect_global(&mut self, l: &Let, is_mut: bool) {
         if let Some(&id) = self.resolver.def_by_span.get(&l.span) {
             let ty = self.lower_type(&l.tpe);
@@ -186,29 +130,20 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
-    /// Lowers a function or method header into an internal `FnSig`.
-    fn build_fn_sig(&mut self, func: &Function, impl_struct: Option<DefId>) -> FnSig {
-        let self_struct = matches!(func.self_param, SelfParam::Value(_)).then_some(impl_struct).flatten();
+    /// Lowers a function header into an internal `FnSig`.
+    fn build_fn_sig(&mut self, func: &Function) -> FnSig {
         let params = func.parameters.iter().map(|p| self.lower_type(&p.return_type)).collect();
         let ret = func.return_type.as_ref().map_or(Ty::Void, |t| self.lower_type(t));
-        FnSig { self_struct, params, ret }
+        FnSig { params, ret }
     }
 
-    /// Converts a syntax-level AST `Type` into an internal `Ty`, checking struct names and array sizes.
+    /// Converts a syntax-level AST `Type` into an internal `Ty`, checking array sizes.
     fn lower_type(&mut self, ty: &Type) -> Ty {
         match &ty.kind {
             TypeKind::Int32 => Ty::Int,
             TypeKind::Bool => Ty::Bool,
             TypeKind::Str => Ty::Str,
             TypeKind::Void => Ty::Void,
-            TypeKind::Name(path) => match self.resolver.results.get(&path.pos).copied() {
-                Some(Res::Item(id)) if self.resolver.defs[id].def_kind == DefKind::Struct => Ty::Struct(id),
-                Some(Res::Err) | None => Ty::Err,
-                Some(_) => {
-                    self.error(path.pos, format!("'{}' is not a type", path.segments.join("::")));
-                    Ty::Err
-                }
-            },
             TypeKind::Array(elem, raw_size) => {
                 let elem_ty = self.lower_type(elem);
                 match raw_size.parse::<u64>() {
@@ -226,23 +161,12 @@ impl<'a> TypeChecker<'a> {
     /// Pass 2: checks the body or initializer of a top-level (or nested) item.
     fn check_item(&mut self, item: &ItemKind) {
         match item {
-            ItemKind::Function(v) => {
-                if let Some(sig) = self.resolver.def_by_span.get(&v.node.span).and_then(|id| self.fn_sigs.get(id)).cloned() {
-                    self.check_function(&v.node, sig);
+            ItemKind::Function(func) => {
+                if let Some(sig) = self.resolver.def_by_span.get(&func.span).and_then(|id| self.fn_sigs.get(id)).cloned() {
+                    self.check_function(func, sig);
                 }
             }
-            ItemKind::Impl(imp) => {
-                let Some(&struct_id) = self.struct_by_name.get(&imp.id) else { return };
-                for m in &imp.methods {
-                    if !self.accepted_methods.contains(&m.node.span) { continue; }
-                    if let Some(sig) = self.structs.get(&struct_id).and_then(|s| s.methods.get(&m.node.name)).cloned() {
-                        self.check_function(&m.node, sig);
-                    }
-                }
-            }
-            ItemKind::Const(v) | ItemKind::Static(v) => self.check_global(&v.node),
-            ItemKind::Let(l) => self.check_global(l),
-            ItemKind::Struct(_) | ItemKind::Use(_, _) | ItemKind::Export(_, _) | ItemKind::Mod(_) => {}
+            ItemKind::Const(l) | ItemKind::Static(l) | ItemKind::Let(l) => self.check_global(l),
         }
     }
 
@@ -253,19 +177,11 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
-    /// Type-checks a function/method body against its declared parameters and return type.
+    /// Type-checks a function body against its declared parameters and return type.
     fn check_function(&mut self, func: &Function, sig: FnSig) {
         let prev_ret = self.current_ret.replace(sig.ret.clone());
         let prev_loop = std::mem::replace(&mut self.loop_depth, 0);
 
-        if let SelfParam::Value(span) = func.self_param {
-            let self_ty = match sig.self_struct {
-                Some(id) => Ty::Struct(id),
-                None => { self.error(span, "'self' is only allowed in impl methods"); Ty::Err }
-            };
-            self.local_types.insert(span, self_ty);
-            self.local_mut.insert(span, false);
-        }
         for (p, ty) in func.parameters.iter().zip(sig.params.iter()) {
             self.local_types.insert(p.span, ty.clone());
             self.local_mut.insert(p.span, false);
@@ -284,9 +200,9 @@ impl<'a> TypeChecker<'a> {
     /// Checks statements in `block` (hoisting nested `fn` signatures first) and returns its tail type.
     fn check_block(&mut self, block: &Block, expect: Expect<'_>) -> Ty {
         for stmt in &block.stmts {
-            if let StmtKind::Item(ItemKind::Function(v)) = &stmt.kind {
-                if let Some(&id) = self.resolver.def_by_span.get(&v.node.span) {
-                    let sig = self.build_fn_sig(&v.node, None);
+            if let StmtKind::Item(ItemKind::Function(func)) = &stmt.kind {
+                if let Some(&id) = self.resolver.def_by_span.get(&func.span) {
+                    let sig = self.build_fn_sig(func);
                     self.fn_sigs.insert(id, sig);
                 }
             }
@@ -320,10 +236,10 @@ impl<'a> TypeChecker<'a> {
                 }
                 let pairs = targets.len().min(values.len());
                 for i in 0..pairs {
-                    let target_ty = self.check_place(&targets[i], false);
+                    let target_ty = self.check_place(&targets[i]);
                     self.expect_expr(&values[i], &target_ty, "assignment");
                 }
-                for t in &targets[pairs..] { self.check_place(t, false); }
+                for t in &targets[pairs..] { self.check_place(t); }
                 for v in &values[pairs..] { self.check_expr(v, Expect::AnyValue); }
                 false
             }
@@ -364,14 +280,14 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
-    /// Checks an assignment target (`x`, `obj.field`, `arr[i]`), enforcing mutability and returning its type.
-    fn check_place(&mut self, expr: &Expr, allow_self: bool) -> Ty {
+    /// Checks an assignment target (`x`, `arr[i]`), enforcing mutability and returning its type.
+    fn check_place(&mut self, expr: &Expr) -> Ty {
         match &expr.kind {
-            ExprKind::Path(path) => match self.resolver.results.get(&path.pos).copied() {
+            ExprKind::Ident(name) => match self.resolver.results.get(&expr.span).copied() {
                 Some(Res::Local(s)) => {
                     let ty = self.local_types.get(&s).cloned().unwrap_or(Ty::Err);
                     if !self.local_mut.get(&s).copied().unwrap_or(false) && ty != Ty::Err {
-                        self.error(path.pos, format!("cannot assign to immutable variable '{}'", path.segments.join("::")));
+                        self.error(expr.span, format!("cannot assign to immutable variable '{name}'"));
                     }
                     ty
                 }
@@ -379,24 +295,17 @@ impl<'a> TypeChecker<'a> {
                     DefKind::Static | DefKind::TopLevelLet => {
                         let ty = self.item_types.get(&id).cloned().unwrap_or(Ty::Err);
                         if !self.item_mut.get(&id).copied().unwrap_or(false) && ty != Ty::Err {
-                            self.error(path.pos, format!("cannot assign to immutable item '{}'", path.segments.join("::")));
+                            self.error(expr.span, format!("cannot assign to immutable item '{name}'"));
                         }
                         ty
                     }
-                    _ => { self.error(path.pos, format!("'{}' is not an assignable variable", path.segments.join("::"))); Ty::Err }
+                    _ => { self.error(expr.span, format!("'{name}' is not an assignable variable")); Ty::Err }
                 },
-                Some(Res::Builtin(_)) => { self.error(path.pos, "cannot assign to a built-in"); Ty::Err }
+                Some(Res::Builtin(_)) => { self.error(expr.span, "cannot assign to a built-in"); Ty::Err }
                 Some(Res::Err) | None => Ty::Err,
             },
-            ExprKind::SelfValue(span) if allow_self => self.resolver.results.get(span)
-                .and_then(|r| match r { Res::Local(s) => self.local_types.get(s).cloned(), _ => None })
-                .unwrap_or(Ty::Err),
-            ExprKind::Field(base, name) => {
-                let base_ty = self.check_place(base, true);
-                self.lookup_field(&base_ty, name, expr.span)
-            }
             ExprKind::Index(arr, idx) => {
-                let arr_ty = self.check_place(arr, allow_self);
+                let arr_ty = self.check_place(arr);
                 self.index_elem_ty(arr_ty, idx, expr.span)
             }
             _ => {
@@ -421,19 +330,15 @@ impl<'a> TypeChecker<'a> {
             }
             ExprKind::Lit(Literal::Bool(_)) => Ty::Bool,
             ExprKind::Lit(Literal::Str(_)) => Ty::Str,
-            ExprKind::SelfValue(span) => match self.resolver.results.get(span).copied() {
-                Some(Res::Local(s)) => self.local_types.get(&s).cloned().unwrap_or(Ty::Err),
-                _ => Ty::Err,
-            },
-            ExprKind::Path(path) => match self.resolver.results.get(&path.pos).copied() {
+            ExprKind::Ident(name) => match self.resolver.results.get(&expr.span).copied() {
                 Some(Res::Local(s)) => self.local_types.get(&s).cloned().unwrap_or(Ty::Err),
                 Some(Res::Item(id)) => match self.resolver.defs[id].def_kind {
                     DefKind::Const | DefKind::Static | DefKind::TopLevelLet => {
                         self.item_types.get(&id).cloned().unwrap_or(Ty::Err)
                     }
-                    _ => { self.error(path.pos, format!("'{}' is not a value", path.segments.join("::"))); Ty::Err }
+                    _ => { self.error(expr.span, format!("'{name}' is not a value")); Ty::Err }
                 },
-                Some(Res::Builtin(_)) => { self.error(path.pos, "built-in function must be called"); Ty::Err }
+                Some(Res::Builtin(_)) => { self.error(expr.span, "built-in function must be called"); Ty::Err }
                 Some(Res::Err) | None => Ty::Err,
             },
             ExprKind::Unary(UnOp::Neg, operand) => {
@@ -505,10 +410,6 @@ impl<'a> TypeChecker<'a> {
                 }
             }
             ExprKind::Call(callee, args) => self.check_call(callee, args, expr.span),
-            ExprKind::Field(base, name) => {
-                let base_ty = self.check_expr(base, Expect::AnyValue);
-                self.lookup_field(&base_ty, name, expr.span)
-            }
             ExprKind::Index(arr, idx) => {
                 let arr_ty = self.check_expr(arr, Expect::AnyValue);
                 self.index_elem_ty(arr_ty, idx, expr.span)
@@ -531,37 +432,16 @@ impl<'a> TypeChecker<'a> {
                 }
                 if elem_ty == Ty::Err { Ty::Err } else { Ty::Array(Box::new(elem_ty), len) }
             }
-            ExprKind::FieldInits(inits) => self.check_field_inits(inits, expect, expr.span),
         }
     }
 
-    /// Checks a method call, built-in `print(...)`, or free/nested function call.
+    /// Checks a built-in `print(...)` or free/nested function call.
     fn check_call(&mut self, callee: &Expr, args: &[Expr], call_span: Span) -> Ty {
-        if let ExprKind::Field(base, method) = &callee.kind {
-            let base_ty = self.check_expr(base, Expect::AnyValue);
-            let Ty::Struct(id) = base_ty else {
-                if base_ty != Ty::Err {
-                    self.error(call_span, format!("cannot call method '{method}' on '{}'", self.format_ty(&base_ty)));
-                }
-                return self.check_args_any(args);
-            };
-            let Some(sig) = self.structs.get(&id).and_then(|s| s.methods.get(method)).cloned() else {
-                self.error(call_span, format!("no method '{method}' on '{}'", self.format_ty(&Ty::Struct(id))));
-                return self.check_args_any(args);
-            };
-            if sig.self_struct.is_none() {
-                self.error(call_span, format!("'{method}' is a static function, not a method"));
-            }
-            self.check_call_args(method, &sig.params, args, call_span);
-            return sig.ret;
-        }
-
-        if let ExprKind::Path(path) = &callee.kind {
-            let name = path.segments.join("::");
-            return match self.resolver.results.get(&path.pos).copied() {
+        if let ExprKind::Ident(name) = &callee.kind {
+            return match self.resolver.results.get(&callee.span).copied() {
                 Some(Res::Builtin(Builtin::Print)) => {
                     if args.len() != 1 {
-                        self.error(path.pos, format!("'print' expects 1 argument, found {}", args.len()));
+                        self.error(callee.span, format!("'print' expects 1 argument, found {}", args.len()));
                         self.check_args_any(args);
                     } else {
                         let ty = self.check_expr(&args[0], Expect::AnyValue);
@@ -573,11 +453,11 @@ impl<'a> TypeChecker<'a> {
                 }
                 Some(Res::Item(id)) if self.resolver.defs[id].def_kind == DefKind::Fn => {
                     let Some(sig) = self.fn_sigs.get(&id).cloned() else { return Ty::Err };
-                    self.check_call_args(&name, &sig.params, args, path.pos);
+                    self.check_call_args(name, &sig.params, args, callee.span);
                     sig.ret
                 }
                 Some(Res::Err) | None => self.check_args_any(args),
-                Some(_) => { self.error(path.pos, format!("'{name}' is not a function")); self.check_args_any(args) }
+                Some(_) => { self.error(callee.span, format!("'{name}' is not a function")); self.check_args_any(args) }
             };
         }
 
@@ -603,50 +483,6 @@ impl<'a> TypeChecker<'a> {
             self.check_expr(a, Expect::AnyValue);
         }
         Ty::Err
-    }
-
-    /// Checks an anonymous struct literal `.{ f: v, ... }` against the expected struct type from context.
-    fn check_field_inits(&mut self, inits: &[crate::ast::FieldInit], expect: Expect<'_>, span: Span) -> Ty {
-        let Expect::Type(Ty::Struct(id)) = expect else {
-            if !matches!(expect, Expect::Type(Ty::Err)) {
-                self.error(span, "cannot infer struct type for struct literal");
-            }
-            for init in inits { self.check_expr(&init.value, Expect::AnyValue); }
-            return Ty::Err;
-        };
-        let Some(fields) = self.structs.get(id).map(|s| s.fields.clone()) else { return Ty::Err };
-        let mut seen = HashSet::new();
-        for init in inits {
-            if !seen.insert(init.name.clone()) {
-                self.error(init.pos, format!("duplicate field '{}' in struct literal", init.name));
-            }
-            if let Some(fty) = fields.get(&init.name) {
-                self.expect_expr(&init.value, fty, &format!("field '{}'", init.name));
-            } else {
-                self.error(init.pos, format!("unknown field '{}' on '{}'", init.name, self.format_ty(&Ty::Struct(*id))));
-                self.check_expr(&init.value, Expect::AnyValue);
-            }
-        }
-        for name in fields.keys() {
-            if !seen.contains(name) {
-                self.error(span, format!("missing field '{name}' in '{}'", self.format_ty(&Ty::Struct(*id))));
-            }
-        }
-        Ty::Struct(*id)
-    }
-
-    fn lookup_field(&mut self, base_ty: &Ty, name: &str, span: Span) -> Ty {
-        match base_ty {
-            Ty::Struct(id) => self.structs.get(id).and_then(|s| s.fields.get(name)).cloned().unwrap_or_else(|| {
-                self.error(span, format!("no field '{name}' on '{}'", self.format_ty(base_ty)));
-                Ty::Err
-            }),
-            Ty::Err => Ty::Err,
-            other => {
-                self.error(span, format!("cannot access field '{name}' on '{}'", self.format_ty(other)));
-                Ty::Err
-            }
-        }
     }
 
     fn index_elem_ty(&mut self, arr_ty: Ty, idx: &Expr, span: Span) -> Ty {
@@ -714,11 +550,6 @@ impl<'a> TypeChecker<'a> {
             Ty::Never => "never".into(),
             Ty::Range => "range".into(),
             Ty::Err => "<error>".into(),
-            Ty::Struct(id) => self
-                .structs
-                .get(id)
-                .map(|s| s.name.clone())
-                .unwrap_or_else(|| format!("struct#{id}")),
             Ty::Array(el, n) => format!("[{}, {}]", self.format_ty(el), n),
         }
     }
@@ -750,15 +581,13 @@ mod tests {
 
     #[test]
     fn scope_shadowing_duplicates_and_fn_boundary() {
-        // Parameter shadowing + inner-block shadowing + namespace coexistence (`struct P` + `fn P`)
+        // Parameter shadowing + inner-block shadowing
         let (res_errs, ty_errs) = analyze(
-            "struct P { x: int }
-             fn P() -> int { 1 }
+            "fn one() -> int { 1 }
              fn f(x: int) -> int {
-                let x: int = x + P();
+                let x: int = x + one();
                 { let x: int = 2; print(x); }
-                let p: P = .{ x: x };
-                p.x
+                x
              }",
         );
         assert!(res_errs.is_empty(), "{res_errs:?}");
@@ -774,28 +603,6 @@ mod tests {
              }",
         );
         assert_eq!(res_errs.len(), 3, "{res_errs:?}");
-    }
-
-    #[test]
-    fn self_valid_and_invalid() {
-        let (res_errs, ty_errs) = analyze(
-            "struct Counter { n: int }
-             impl Counter {
-                fn inc(self) { self.n = self.n + 1; }
-                fn get(self) -> int { self.n }
-             }",
-        );
-        assert!(res_errs.is_empty(), "{res_errs:?}");
-        assert!(ty_errs.is_empty(), "{ty_errs:?}");
-
-        let (res_errs, _) = analyze(
-            "fn free() { print(self); }
-             struct S {}
-             impl S {
-                fn m(self) { fn nested() { print(self); } nested(); }
-             }",
-        );
-        assert_eq!(res_errs.len(), 2, "{res_errs:?}");
     }
 
     #[test]

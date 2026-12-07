@@ -17,7 +17,6 @@
 Type -> Result<Type, ActionError>: 'int' { Ok(Type::new(TypeKind::Int32, $span)) }
 												| 'bool'{ Ok(Type::new(TypeKind::Bool, $span)) }
 												| 'str' { Ok(Type::new(TypeKind::Str, $span)) }
-												| Path { Ok(Type::new(TypeKind::Name($1?), $span)) }
 												| '[' Type ',' 'INTEGER' ']'{
 																											let type_elem = $2?;
 																											let size = convert_lexeme($lexer, $4)?;
@@ -25,32 +24,6 @@ Type -> Result<Type, ActionError>: 'int' { Ok(Type::new(TypeKind::Int32, $span))
 																										};
 
 // ---- primitives ----
-Path -> Result<Path , ActionError>:
-		'ID' {
-						Ok(Path::new(convert_lexeme($lexer, $1)?, $span))
-				 }
-		// `root` may only be the first segment: the path is then resolved from the root module.
-		| 'root' '::' 'ID' {
-						let mut p = Path::new(convert_lexeme($lexer, $1)?, $span);
-						p.add_path(convert_lexeme($lexer, $3)?, $span);
-						Ok(p)
-				 }
-		| Path '::' 'ID'{
-		let mut p = $1?; p.add_path(convert_lexeme($lexer, $3)?, $span);
-		Ok(p)
-		};
-// @doc: struct-literal
-FieldInits -> Result<Vec<FieldInit>, ActionError>:
-      FieldInit { Ok(vec![$1?]) }
-    | FieldInits ',' FieldInit {
-																let mut vf = $1?;
-																vf.push($3?);
-																Ok(vf)
-															 }
-    ;
-FieldInit -> Result<FieldInit, ActionError>:
-      'ID' ':' Expr { Ok(FieldInit::new(convert_lexeme($lexer, $1)?, $span, $3?)) }
-    ;
 ArgList -> Result<Vec<Expr>, ActionError>:
       Expr { Ok(vec![$1?]) }
     | ArgList ',' Expr {
@@ -77,16 +50,12 @@ ElementList -> Result<Vec<Expr>, ActionError>:
     ;
 
 Primary -> Result<Expr, ActionError>:
-      Path { Ok(Expr::new(ExprKind::Path($1?), $span)) }  // every name is a Path; name resolution decides what it means
+      'ID' { Ok(Expr::new(ExprKind::Ident(convert_lexeme($lexer, $1)?), $span)) }
     | 'INTEGER' { Ok(Expr::new(ExprKind::Lit(Literal::Int(convert_lexeme($lexer, $1)?)), $span)) }
     | 'STRING' { Ok(Expr::new(ExprKind::Lit(Literal::Str(unescape($lexer, convert_lexeme($lexer, $1)?, $span)?)), $span)) }
     | 'true' { Ok(Expr::new(ExprKind::Lit(Literal::Bool(true)), $span)) }
     | 'false' { Ok(Expr::new(ExprKind::Lit(Literal::Bool(false)), $span)) }
-    | 'self' { Ok(Expr::new(ExprKind::SelfValue($span), $span)) }
     | '(' Expr ')' { $2 }
-    | '.' '{' FieldInits '}' { Ok(Expr::new(ExprKind::FieldInits($3?), $span)) }
-    | '.' '{' FieldInits ',' '}' { Ok(Expr::new(ExprKind::FieldInits($3?), $span)) }
-    | '.' '{' '}' { Ok(Expr::new(ExprKind::FieldInits(vec![]), $span)) }
     | '[' ElementList ']' { Ok(Expr::new(ExprKind::Array($2?), $span)) }
     | '[' ElementList ',' ']' { Ok(Expr::new(ExprKind::Array($2?), $span)) }
     ;
@@ -95,7 +64,6 @@ Primary -> Result<Expr, ActionError>:
 // @doc: postfix-primary
 Postfix -> Result<Expr, ActionError>:
       Postfix '(' Args ')' { Ok(Expr::new(ExprKind::Call(Box::new($1?), $3?), $span)) }
-    | Postfix '.' 'ID' { Ok(Expr::new(ExprKind::Field(Box::new($1?), convert_lexeme($lexer, $3)?), $span)) }
     | Postfix '[' Expr ']' { Ok(Expr::new(ExprKind::Index(Box::new($1?), Box::new($3?)), $span)) }
     | Primary { $1 }
     ;
@@ -239,8 +207,8 @@ Stmt -> Result<Stmt, ActionError>:
     | SimpleOperation ';' { Ok(Stmt::new(StmtKind::Semi($1?), $span)) }
     | BlockLike { Ok(Stmt::new(StmtKind::Expr($1?), $span)) }
     | LoopStmt { $1 }
-    // nested fn: no access to outer locals; no `pub`, since nothing outside the block can reach it
-    | Function { Ok(Stmt::new(StmtKind::Item(ItemKind::Function(Vis::new(Visibility::Private, $1?))), $span)) }
+    // nested fn: no access to outer locals
+    | Function { Ok(Stmt::new(StmtKind::Item(ItemKind::Function($1?)), $span)) }
     | Targets '=' Values ';' { Ok(Stmt::new(StmtKind::Assign($1?, $3?), $span)) }
     | ';' { Ok(Stmt::new(StmtKind::Empty, $span)) }
     ;
@@ -269,8 +237,6 @@ Block -> Result<Block, ActionError>:
     ;
 
 // ---- items ----
-// @doc: method-self
-// `self` may only be the first parameter; a function without it is static.
 Param -> Result<Parameter, ActionError>:
       'ID' ':' Type { Ok(Parameter::new(convert_lexeme($lexer, $1)?, $3?, $span)) }
     ;
@@ -282,73 +248,22 @@ ParamList -> Result<Vec<Parameter>, ActionError>:
                             Ok(params)
                           }
     ;
-Params -> Result<(SelfParam, Vec<Parameter>), ActionError>:
-      /* empty */ { Ok((SelfParam::Not, vec![])) }
-    | ParamList { Ok((SelfParam::Not, $1?)) }
-    | ParamList ',' { Ok((SelfParam::Not, $1?)) }
-    | 'self' { Ok((SelfParam::Value($1.map_err(|_| ActionError::ConversionError)?.span()), vec![])) }
-    | 'self' ',' { Ok((SelfParam::Value($1.map_err(|_| ActionError::ConversionError)?.span()), vec![])) }
-    | 'self' ',' ParamList { Ok((SelfParam::Value($1.map_err(|_| ActionError::ConversionError)?.span()), $3?)) }
-    | 'self' ',' ParamList ',' { Ok((SelfParam::Value($1.map_err(|_| ActionError::ConversionError)?.span()), $3?)) }
+Params -> Result<Vec<Parameter>, ActionError>:
+      /* empty */ { Ok(vec![]) }
+    | ParamList { Ok($1?) }
+    | ParamList ',' { Ok($1?) }
     ;
 // @doc: function
 Function -> Result<Function, ActionError>:
       'fn' 'ID' '(' Params ')' Block {
-                                       let (self_param, params) = $4?;
-                                       Ok(Function::new(convert_lexeme($lexer, $2)?, self_param, params, None, $6?, $span))
+                                       Ok(Function::new(convert_lexeme($lexer, $2)?, $4?, None, $6?, $span))
                                      }
     | 'fn' 'ID' '(' Params ')' '->' Type Block {
-                                                 let (self_param, params) = $4?;
-                                                 Ok(Function::new(convert_lexeme($lexer, $2)?, self_param, params, Some($7?), $8?, $span))
+                                                 Ok(Function::new(convert_lexeme($lexer, $2)?, $4?, Some($7?), $8?, $span))
                                                }
     ;
-// @doc: struct
-StructFields -> Result<Vec<Vis<Field>>, ActionError>:
-      StructFields ',' Visibility 'ID' ':' Type {
-                                                  let mut fields = $1?;
-                                                  let span = tok_span($4)?;
-                                                  fields.push(Vis::new($3?, Field::new(convert_lexeme($lexer, $4)?, $6?, span)));
-                                                  Ok(fields)
-                                                }
-    | Visibility 'ID' ':' Type {
-                                 let span = tok_span($2)?;
-                                 Ok(vec![Vis::new($1?, Field::new(convert_lexeme($lexer, $2)?, $4?, span))])
-                               }
-    ;
-Struct -> Result<Struct, ActionError>:
-      'struct' 'ID' '{' StructFields '}' { Ok(Struct::new(convert_lexeme($lexer, $2)?, $4?, $span)) }
-    | 'struct' 'ID' '{' StructFields ',' '}' { Ok(Struct::new(convert_lexeme($lexer, $2)?, $4?, $span)) }
-    | 'struct' 'ID' '{' '}' { Ok(Struct::new(convert_lexeme($lexer, $2)?, vec![], $span)) }
-    ;
-// @doc: visibility
-// No `pub`: the name is private to its module and the modules below it.
-Visibility -> Result<Visibility, ActionError>:
-      /* empty */ { Ok(Visibility::Private) }
-    | 'pub' { Ok(Visibility::Pub) }
-    ;
-// @doc: impl-use-mod
-Functions -> Result<Vec<Vis<Function>>, ActionError>:
-      /* empty */ { Ok(vec![]) }
-    | Functions Visibility Function {
-                                      let mut methods = $1?;
-                                      methods.push(Vis::new($2?, $3?));
-                                      Ok(methods)
-                                    }
-    ;
-Impl -> Result<Impl, ActionError>:
-      'impl' 'ID' '{' Functions '}' { Ok(Impl::new(convert_lexeme($lexer, $2)?, $4?, $span)) }
-    ;
-// The alias is None when there is no `as`: the name is then the path's last segment.
-Use -> Result<(Path, Option<String>), ActionError>:
-      'use' Path ';' { Ok(($2?, None)) }
-    | 'use' Path 'as' 'ID' ';' { Ok(($2?, Some(convert_lexeme($lexer, $4)?))) }
-    ;
-Export -> Result<(Path, Option<String>), ActionError>:
-      'export' Path ';' { Ok(($2?, None)) }
-    | 'export' Path 'as' 'ID' ';' { Ok(($2?, Some(convert_lexeme($lexer, $4)?))) }
-    ;
 // @doc: const-static
-// Module-level variables that may be `pub`. Both reuse the Let struct.
+// Top-level variables. Both reuse the Let struct.
 Const -> Result<Let, ActionError>:
       'const' 'ID' ':' Type '=' Expr ';' { Ok(Let::new(convert_lexeme($lexer, $2)?, $4?, $6?, Mut::Not, $span)) }
     ;
@@ -356,23 +271,14 @@ Static -> Result<Let, ActionError>:
       'static' 'ID' ':' Type '=' Expr ';' { Ok(Let::new(convert_lexeme($lexer, $2)?, $4?, $6?, Mut::Not, $span)) }
     | 'static' 'mut' 'ID' ':' Type '=' Expr ';' { Ok(Let::new(convert_lexeme($lexer, $3)?, $5?, $7?, Mut::Mut, $span)) }
     ;
-// No inline modules (`mod m { .. }`): a module's contents always live in another file.
-Mod -> Result<String, ActionError>:
-      'mod' 'ID' ';' { convert_lexeme($lexer, $2) }
-    ;
 
 // ---- program ----
 // @doc: items
 Item -> Result<ItemKind, ActionError>:
-      Visibility Function { Ok(ItemKind::Function(Vis::new($1?, $2?))) }
-    | Visibility Struct { Ok(ItemKind::Struct(Vis::new($1?, $2?))) }
-    | Impl { Ok(ItemKind::Impl($1?)) }
-    | Use { let (path, alias) = $1?; Ok(ItemKind::Use(path, alias)) }
-    | Export { let (path, alias) = $1?; Ok(ItemKind::Export(path, alias)) }
-    | Visibility Mod { Ok(ItemKind::Mod(Vis::new($1?, $2?))) }
-    | Let { Ok(ItemKind::Let($1?)) }   // a top-level let is never pub; use const or static
-    | Visibility Const { Ok(ItemKind::Const(Vis::new($1?, $2?))) }
-    | Visibility Static { Ok(ItemKind::Static(Vis::new($1?, $2?))) }
+      Function { Ok(ItemKind::Function($1?)) }
+    | Let { Ok(ItemKind::Let($1?)) }
+    | Const { Ok(ItemKind::Const($1?)) }
+    | Static { Ok(ItemKind::Static($1?)) }
     ;
 ItemList -> Result<Vec<ItemKind>, ActionError>:
       ItemList Item {
@@ -386,14 +292,10 @@ Program -> Result<Vec<ItemKind>, ActionError>:
       ItemList { $1 }
     ;
 %%
-use crate::ast::{Type, TypeKind, Path, Expr, ExprKind, Literal, FieldInit, UnOp, BinOp, Stmt, StmtKind, Mut, Block, ItemKind, SelfParam, Parameter, Function, Field, Struct, Impl, Let, Vis, Visibility};
+use crate::ast::{Type, TypeKind, Expr, ExprKind, Literal, UnOp, BinOp, Stmt, StmtKind, Mut, Block, ItemKind, Parameter, Function, Let};
 use crate::error::ActionError;
 use lrlex::{DefaultLexeme, DefaultLexerTypes};
 use lrpar::{NonStreamingLexer, Span}; // Lexeme is already imported by the generated parser
-
-fn tok_span(tok: Result<DefaultLexeme, DefaultLexeme>) -> Result<Span, ActionError> {
-    Ok(tok.map_err(|_| ActionError::ConversionError)?.span())
-}
 
 fn convert_lexeme(lexer: &dyn NonStreamingLexer<DefaultLexerTypes>, //interface
 									tok: Result<DefaultLexeme, DefaultLexeme>) -> Result<String, ActionError> {

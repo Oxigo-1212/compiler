@@ -1,8 +1,8 @@
 use std::fmt::Write;
 
 use crate::ast::{
-    BinOp, Block, Expr, ExprKind, Field, FieldInit, Function, Impl, ItemKind, Let, Literal, Mut,
-    Parameter, Path, SelfParam, Stmt, StmtKind, Struct, Type, TypeKind, UnOp, Vis, Visibility,
+    BinOp, Block, Expr, ExprKind, Function, ItemKind, Let, Literal, Mut, Parameter, Stmt, StmtKind,
+    Type, TypeKind, UnOp,
 };
 
 /// Prints a parsed file's AST to stdout as an indented box-drawing tree.
@@ -26,83 +26,28 @@ fn _branch(prefix: &str, is_last: bool) -> (&'static str, String) {
 }
 
 fn _write_item(out: &mut String, item: &ItemKind, prefix: &str, is_last: bool) {
-    let (conn, _) = _branch(prefix, is_last);
     match item {
-        ItemKind::Function(v) => _write_function(out, v, prefix, is_last),
-        ItemKind::Struct(v) => _write_struct(out, v, prefix, is_last),
-        ItemKind::Impl(imp) => _write_impl(out, imp, prefix, is_last),
-        ItemKind::Use(path, alias) => {
-            let _ = writeln!(out, "{prefix}{conn}use {}", _format_import(path, alias));
-        }
-        ItemKind::Export(path, alias) => {
-            let _ = writeln!(out, "{prefix}{conn}export {}", _format_import(path, alias));
-        }
-        ItemKind::Mod(v) => {
-            let _ = writeln!(out, "{prefix}{conn}{}mod {}", _vis_prefix(&v.vis), v.node);
-        }
-        ItemKind::Let(binding) => {
-            _write_binding(out, "let", &Visibility::Private, binding, prefix, is_last)
-        }
-        ItemKind::Const(v) => _write_binding(out, "const", &v.vis, &v.node, prefix, is_last),
-        ItemKind::Static(v) => _write_binding(out, "static", &v.vis, &v.node, prefix, is_last),
+        ItemKind::Function(func) => _write_function(out, func, prefix, is_last),
+        ItemKind::Let(binding) => _write_binding(out, "let", binding, prefix, is_last),
+        ItemKind::Const(binding) => _write_binding(out, "const", binding, prefix, is_last),
+        ItemKind::Static(binding) => _write_binding(out, "static", binding, prefix, is_last),
     }
 }
 
-fn _write_function(out: &mut String, vis_fn: &Vis<Function>, prefix: &str, is_last: bool) {
+fn _write_function(out: &mut String, func: &Function, prefix: &str, is_last: bool) {
     let (conn, child_prefix) = _branch(prefix, is_last);
-    let func = &vis_fn.node;
-    let params = _format_params(&func.self_param, &func.parameters);
+    let params = _format_params(&func.parameters);
     let ret = match &func.return_type {
         Some(ty) => format!(" -> {}", _format_type(ty)),
         None => String::new(),
     };
-    let _ = writeln!(
-        out,
-        "{prefix}{conn}{}fn {}({params}){ret}",
-        _vis_prefix(&vis_fn.vis),
-        func.name
-    );
+    let _ = writeln!(out, "{prefix}{conn}fn {}({params}){ret}", func.name);
     _write_block_children(out, &func.body, &child_prefix);
-}
-
-fn _write_struct(out: &mut String, vis_struct: &Vis<Struct>, prefix: &str, is_last: bool) {
-    let (conn, child_prefix) = _branch(prefix, is_last);
-    let s = &vis_struct.node;
-    let _ = writeln!(
-        out,
-        "{prefix}{conn}{}struct {}",
-        _vis_prefix(&vis_struct.vis),
-        s.id
-    );
-    for (i, field) in s.field.iter().enumerate() {
-        _write_field(out, field, &child_prefix, i + 1 == s.field.len());
-    }
-}
-
-fn _write_field(out: &mut String, vis_field: &Vis<Field>, prefix: &str, is_last: bool) {
-    let (conn, _) = _branch(prefix, is_last);
-    let f = &vis_field.node;
-    let _ = writeln!(
-        out,
-        "{prefix}{conn}{}{}: {}",
-        _vis_prefix(&vis_field.vis),
-        f.id,
-        _format_type(&f.field_type)
-    );
-}
-
-fn _write_impl(out: &mut String, imp: &Impl, prefix: &str, is_last: bool) {
-    let (conn, child_prefix) = _branch(prefix, is_last);
-    let _ = writeln!(out, "{prefix}{conn}impl {}", imp.id);
-    for (i, method) in imp.methods.iter().enumerate() {
-        _write_function(out, method, &child_prefix, i + 1 == imp.methods.len());
-    }
 }
 
 fn _write_binding(
     out: &mut String,
     keyword: &str,
-    vis: &Visibility,
     binding: &Let,
     prefix: &str,
     is_last: bool,
@@ -114,8 +59,7 @@ fn _write_binding(
     };
     let _ = writeln!(
         out,
-        "{prefix}{conn}{}{keyword} {mut_kw}{}: {}",
-        _vis_prefix(vis),
+        "{prefix}{conn}{keyword} {mut_kw}{}: {}",
         binding.name,
         _format_type(&binding.tpe)
     );
@@ -139,7 +83,7 @@ fn _write_stmt(out: &mut String, stmt: &Stmt, prefix: &str, is_last: bool) {
     let (conn, child_prefix) = _branch(prefix, is_last);
     match &stmt.kind {
         StmtKind::Declaration(binding) => {
-            _write_binding(out, "let", &Visibility::Private, binding, prefix, is_last);
+            _write_binding(out, "let", binding, prefix, is_last);
         }
         StmtKind::While(cond, body) => {
             let _ = writeln!(out, "{prefix}{conn}While");
@@ -206,17 +150,8 @@ fn _write_expr(out: &mut String, expr: &Expr, prefix: &str, is_last: bool) {
         ExprKind::Lit(lit) => {
             let _ = writeln!(out, "{prefix}{conn}{}", _format_literal(lit));
         }
-        ExprKind::SelfValue(_span) => {
-            let _ = writeln!(out, "{prefix}{conn}Self");
-        }
-        ExprKind::Path(path) => {
-            let _ = writeln!(out, "{prefix}{conn}Path({})", _format_path(path));
-        }
-        ExprKind::FieldInits(inits) => {
-            let _ = writeln!(out, "{prefix}{conn}FieldInits");
-            for (i, init) in inits.iter().enumerate() {
-                _write_field_init(out, init, &child_prefix, i + 1 == inits.len());
-            }
+        ExprKind::Ident(name) => {
+            let _ = writeln!(out, "{prefix}{conn}Ident({name})");
         }
         ExprKind::Array(elems) => {
             let _ = writeln!(out, "{prefix}{conn}Array");
@@ -230,10 +165,6 @@ fn _write_expr(out: &mut String, expr: &Expr, prefix: &str, is_last: bool) {
             for (i, arg) in args.iter().enumerate() {
                 _write_expr(out, arg, &child_prefix, i + 1 == args.len());
             }
-        }
-        ExprKind::Field(object, field) => {
-            let _ = writeln!(out, "{prefix}{conn}Field(.{field})");
-            _write_expr(out, object, &child_prefix, true);
         }
         ExprKind::Index(array, index) => {
             let _ = writeln!(out, "{prefix}{conn}Index");
@@ -275,39 +206,12 @@ fn _write_expr(out: &mut String, expr: &Expr, prefix: &str, is_last: bool) {
     }
 }
 
-fn _write_field_init(out: &mut String, init: &FieldInit, prefix: &str, is_last: bool) {
-    let (conn, child_prefix) = _branch(prefix, is_last);
-    let _ = writeln!(out, "{prefix}{conn}{}:", init.name);
-    _write_expr(out, &init.value, &child_prefix, true);
-}
-
-fn _vis_prefix(vis: &Visibility) -> &'static str {
-    match vis {
-        Visibility::Pub => "pub ",
-        Visibility::Private => "",
-    }
-}
-
-fn _format_path(path: &Path) -> String {
-    path.segments.join("::")
-}
-
-fn _format_import(path: &Path, alias: &Option<String>) -> String {
-    match alias {
-        Some(name) => format!("{} as {name}", _format_path(path)),
-        None => _format_path(path),
-    }
-}
-
-fn _format_params(self_param: &SelfParam, params: &[Parameter]) -> String {
-    let mut parts = Vec::new();
-    if let SelfParam::Value(_) = self_param {
-        parts.push("self".to_string());
-    }
-    for p in params {
-        parts.push(format!("{}: {}", p.name, _format_type(&p.return_type)));
-    }
-    parts.join(", ")
+fn _format_params(params: &[Parameter]) -> String {
+    params
+        .iter()
+        .map(|p| format!("{}: {}", p.name, _format_type(&p.return_type)))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn _format_type(ty: &Type) -> String {
@@ -316,7 +220,6 @@ fn _format_type(ty: &Type) -> String {
         TypeKind::Bool => "bool".to_string(),
         TypeKind::Str => "str".to_string(),
         TypeKind::Void => "void".to_string(),
-        TypeKind::Name(path) => _format_path(path),
         TypeKind::Array(elem, size) => format!("[{}, {size}]", _format_type(elem)),
     }
 }

@@ -4,6 +4,7 @@ use crate::typeck::Ty;
 
 use super::{Operand, Quad, TacFunction, TacOp, TacProgram};
 
+/// Formats an internal [`Ty`] for textual TAC output.
 fn format_ty(ty: &Ty) -> String {
     match ty {
         Ty::Int => "int".into(),
@@ -17,6 +18,7 @@ fn format_ty(ty: &Ty) -> String {
     }
 }
 
+/// Writes a sequence of quadruples, indenting non-label instructions by four spaces.
 fn write_quads(f: &mut fmt::Formatter<'_>, quads: &[Quad]) -> fmt::Result {
     for q in quads {
         if q.op == TacOp::Label {

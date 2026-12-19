@@ -57,6 +57,7 @@ pub fn emit_jasmin(program: &TacProgram, class_name: &str) -> String {
     emitter.emit_program(program)
 }
 
+/// Locates `jasmin.jar` via `JASMIN_JAR`, `tools/jasmin.jar`, or the crate manifest directory.
 fn find_jasmin_jar() -> Result<PathBuf, String> {
     if let Ok(env_path) = std::env::var("JASMIN_JAR") {
         let p = PathBuf::from(env_path);
@@ -84,6 +85,7 @@ pub(super) struct JasminEmitter<'a> {
 }
 
 impl<'a> JasminEmitter<'a> {
+    /// Initializes an emitter and precomputes JVM method descriptors for all functions in `program`.
     pub(super) fn new(program: &'a TacProgram, class_name: &'a str) -> Self {
         let fn_sigs = program
             .functions
@@ -106,6 +108,7 @@ impl<'a> JasminEmitter<'a> {
         }
     }
 
+    /// Emits the complete Jasmin class file (header, static fields, `<clinit>`, and methods).
     pub(super) fn emit_program(&mut self, program: &TacProgram) -> String {
         let _ = writeln!(self.out, ".class public {}", self.class_name);
         let _ = writeln!(self.out, ".super java/lang/Object");

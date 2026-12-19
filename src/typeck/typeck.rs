@@ -19,6 +19,7 @@ pub enum Ty {
 }
 
 impl Ty {
+    /// Formats this internal type into its human-readable UPL display name.
     pub fn display_name(&self) -> String {
         match self {
             Ty::Int => "int".into(),
@@ -66,6 +67,7 @@ pub struct TypeChecker<'a> {
 }
 
 impl<'a> TypeChecker<'a> {
+    /// Creates a new type checker backed by the name-resolution results in `resolver`.
     pub fn new(resolver: &'a Resolver) -> Self {
         Self {
             resolver,

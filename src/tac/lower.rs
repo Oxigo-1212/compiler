@@ -25,6 +25,7 @@ pub(super) struct FnBuilder {
 }
 
 impl FnBuilder {
+    /// Creates an empty per-function lowering state for `fn_name`.
     pub(super) fn new(fn_name: String) -> Self {
         Self {
             fn_name,
@@ -39,26 +40,31 @@ impl FnBuilder {
         }
     }
 
+    /// Appends a quadruple to this function's instruction stream.
     fn emit(&mut self, quad: Quad) { self.quads.push(quad); }
 
+    /// Allocates a fresh temporary operand with type `ty` and records it in `temp_types`.
     fn new_temp(&mut self, ty: Ty) -> Operand {
         let id = self.temp_types.len();
         self.temp_types.push(ty);
         Operand::Temp(id)
     }
 
+    /// Emits a unary quadruple into a newly allocated temporary of type `ty` and returns it.
     fn temp_unary(&mut self, op: TacOp, ty: Ty, src: Operand) -> Operand {
         let t = self.new_temp(ty);
         self.emit(Quad::unary(op, t.clone(), src));
         t
     }
 
+    /// Emits a binary quadruple into a newly allocated temporary of type `ty` and returns it.
     fn temp_binary(&mut self, op: TacOp, ty: Ty, l: Operand, r: Operand) -> Operand {
         let t = self.new_temp(ty);
         self.emit(Quad::binary(op, t.clone(), l, r));
         t
     }
 
+    /// Allocates a fresh function-local control-flow [`LabelId`].
     fn new_label(&mut self) -> LabelId {
         let id = self.next_label;
         self.next_label += 1;

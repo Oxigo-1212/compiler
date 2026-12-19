@@ -48,6 +48,7 @@ pub struct CompileLog {
 }
 
 impl CompileLog {
+    /// Constructs a `"failed"` compilation log with errors and any partial symbols/TAC collected.
     pub fn failed(
         source: String,
         errors: Vec<CompileError>,
@@ -57,6 +58,7 @@ impl CompileLog {
         Self { source, status: "failed", errors, symbols, tac }
     }
 
+    /// Constructs a `"success"` compilation log with the final symbol table and TAC quadruples.
     pub fn success(source: String, symbols: Vec<LogSymbol>, tac: Vec<LogQuad>) -> Self {
         Self {
             source,
@@ -163,10 +165,12 @@ pub fn build_tac(program: &TacProgram) -> Vec<LogQuad> {
     out
 }
 
+/// Formats a 0-based `SymbolId` as the 1-based `"v<n>"` identifier used in JSON logs.
 fn format_symbol_id(id: SymbolId) -> String {
     format!("v{}", id + 1)
 }
 
+/// Creates a `["FUNC", name, null, null]` separator quad for multi-function JSON TAC logs.
 fn func_marker(name: &str) -> LogQuad {
     LogQuad {
         op: "FUNC",
@@ -176,6 +180,7 @@ fn func_marker(name: &str) -> LogQuad {
     }
 }
 
+/// Converts a TAC [`Quad`] into a serializable [`LogQuad`].
 fn convert_quad(
     q: &Quad,
     local_syms: &HashMap<String, SymbolId>,
@@ -189,6 +194,7 @@ fn convert_quad(
     }
 }
 
+/// Maps a [`TacOp`] to its uppercase opcode string in the JSON log format.
 fn tac_op_name(op: TacOp) -> &'static str {
     match op {
         TacOp::Assign => "ASSIGN",
@@ -216,6 +222,7 @@ fn tac_op_name(op: TacOp) -> &'static str {
     }
 }
 
+/// Converts an optional TAC [`Operand`] into a [`JsonAtom`], mapping variables to `"v<n>"` IDs.
 fn convert_operand(
     op: Option<&Operand>,
     local_syms: &HashMap<String, SymbolId>,
@@ -242,6 +249,7 @@ fn convert_operand(
 
 // ---- RFC 8259 JSON writers ----
 
+/// Appends the JSON array of compilation errors to `out`.
 fn write_errors(out: &mut String, errors: &[CompileError]) {
     if errors.is_empty() {
         out.push_str("[]");
@@ -265,6 +273,7 @@ fn write_errors(out: &mut String, errors: &[CompileError]) {
     out.push_str("  ]");
 }
 
+/// Appends the JSON array of symbol table entries to `out`.
 fn write_symbols(out: &mut String, symbols: &[LogSymbol]) {
     if symbols.is_empty() {
         out.push_str("[]");
@@ -291,6 +300,7 @@ fn write_symbols(out: &mut String, symbols: &[LogSymbol]) {
     out.push_str("  ]");
 }
 
+/// Appends the JSON array of TAC quadruples to `out`.
 fn write_quads(out: &mut String, quads: &[LogQuad]) {
     if quads.is_empty() {
         out.push_str("[]");
@@ -315,6 +325,7 @@ fn write_quads(out: &mut String, quads: &[LogQuad]) {
     out.push_str("  ]");
 }
 
+/// Appends a single [`JsonAtom`] scalar value to `out`.
 fn write_atom(out: &mut String, atom: &JsonAtom) {
     match atom {
         JsonAtom::Null => out.push_str("null"),
@@ -326,6 +337,7 @@ fn write_atom(out: &mut String, atom: &JsonAtom) {
     }
 }
 
+/// Appends an optional integer as a JSON number or `null`.
 fn write_opt_usize(out: &mut String, val: Option<usize>) {
     match val {
         Some(n) => {
@@ -335,6 +347,7 @@ fn write_opt_usize(out: &mut String, val: Option<usize>) {
     }
 }
 
+/// Appends an RFC 8259 escaped JSON string literal to `out`.
 fn write_json_str(out: &mut String, s: &str) {
     out.push('"');
     for ch in s.chars() {

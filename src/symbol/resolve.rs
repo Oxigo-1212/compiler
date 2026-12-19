@@ -22,10 +22,12 @@ impl Resolver {
         self.scopes.push(Scope::new(id, is_fn_boundary));
     }
 
+    /// Returns the identifier (e.g. `"S1"`) of the innermost active lexical scope.
     fn current_scope_id(&self) -> String {
         self.scopes.last().expect("no active scope").id.clone()
     }
 
+    /// Returns a mutable reference to the innermost active lexical scope.
     fn current_scope_mut(&mut self) -> &mut Scope {
         self.scopes.last_mut().expect("no active scope")
     }

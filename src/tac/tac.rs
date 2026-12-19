@@ -31,6 +31,7 @@ pub enum TacOp {
 }
 
 impl TacOp {
+    /// Returns the infix operator symbol for binary TAC ops, or `None` for non-binary ops.
     pub(super) fn bin_sym(self) -> Option<&'static str> {
         Some(match self {
             Self::Add => "+", Self::Sub => "-", Self::Mul => "*",
@@ -53,22 +54,33 @@ pub struct Quad {
 }
 
 impl Quad {
+    /// Constructs a raw quadruple `(op, arg1, arg2, result)`.
     fn new(op: TacOp, arg1: Option<Operand>, arg2: Option<Operand>, result: Option<Operand>) -> Self {
         Self { op, arg1, arg2, result }
     }
+    /// Constructs an assignment quadruple (`dest = src`).
     pub fn assign(dest: Operand, src: Operand) -> Self { Self::new(TacOp::Assign, Some(src), None, Some(dest)) }
+    /// Constructs a unary operation quadruple (`dest = op src`).
     pub fn unary(op: TacOp, dest: Operand, src: Operand) -> Self { Self::new(op, Some(src), None, Some(dest)) }
+    /// Constructs a binary operation quadruple (`dest = l op r`).
     pub fn binary(op: TacOp, dest: Operand, l: Operand, r: Operand) -> Self { Self::new(op, Some(l), Some(r), Some(dest)) }
+    /// Constructs a control-flow label marker (`L<id>:`).
     pub fn label(id: LabelId) -> Self { Self::new(TacOp::Label, Some(Operand::Label(id)), None, None) }
+    /// Constructs an unconditional jump (`goto L<id>`).
     pub fn goto(id: LabelId) -> Self { Self::new(TacOp::Goto, Some(Operand::Label(id)), None, None) }
+    /// Constructs a conditional jump (`ifTrue`/`ifFalse cond goto target`).
     pub fn if_jump(is_true: bool, cond: Operand, target: LabelId) -> Self {
         Self::new(if is_true { TacOp::IfTrue } else { TacOp::IfFalse }, Some(cond), Some(Operand::Label(target)), None)
     }
+    /// Constructs a built-in print instruction (`print val`).
     pub fn print(val: Operand) -> Self { Self::new(TacOp::Print, Some(val), None, None) }
+    /// Constructs a call-argument push instruction (`param arg`).
     pub fn param(arg: Operand) -> Self { Self::new(TacOp::Param, Some(arg), None, None) }
+    /// Constructs a function call instruction (`[dest =] call name, argc`).
     pub fn call(name: String, argc: usize, dest: Option<Operand>) -> Self {
         Self::new(TacOp::Call, Some(Operand::Func(name)), Some(Operand::Int(argc as i32)), dest)
     }
+    /// Constructs a return instruction (`return [val]`).
     pub fn ret(val: Option<Operand>) -> Self { Self::new(TacOp::Return, val, None, None) }
 }
 
@@ -134,6 +146,7 @@ pub struct TacGen<'a> {
 }
 
 impl<'a> TacGen<'a> {
+    /// Creates a TAC generator using the resolved symbols and checked types from earlier phases.
     pub fn new(resolver: &'a Resolver, checker: &'a TypeChecker<'a>) -> Self {
         Self {
             resolver,

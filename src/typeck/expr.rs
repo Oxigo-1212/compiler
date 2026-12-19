@@ -157,6 +157,7 @@ impl<'a> TypeChecker<'a> {
         self.check_args_any(args)
     }
 
+    /// Checks argument count and each argument's type against a function's parameter types.
     fn check_call_args(&mut self, callee: &str, params: &[Ty], args: &[Expr], span: Span) {
         if args.len() != params.len() {
             self.error(span, format!("'{callee}' expects {} argument(s), found {}", params.len(), args.len()));
@@ -169,6 +170,7 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    /// Type-checks call arguments without expected types after a bad callee, returning `Ty::Err`.
     fn check_args_any(&mut self, args: &[Expr]) -> Ty {
         for a in args {
             self.check_expr(a, Expect::AnyValue);
@@ -176,6 +178,7 @@ impl<'a> TypeChecker<'a> {
         Ty::Err
     }
 
+    /// Checks an array index expression against `Ty::Int` and returns the array's element type.
     pub(super) fn index_elem_ty(&mut self, arr_ty: Ty, idx: &Expr, span: Span) -> Ty {
         self.expect_expr(idx, &Ty::Int, "array index");
         match arr_ty {
@@ -232,10 +235,12 @@ impl<'a> TypeChecker<'a> {
         matches!((a, b), (Ty::Array(ae, al), Ty::Array(be, bl)) if al == bl && Self::types_match(ae, be))
     }
 
+    /// Formats a `Ty` for use in diagnostic messages.
     fn format_ty(&self, ty: &Ty) -> String {
         ty.display_name()
     }
 
+    /// Appends a [`TypeError`] at `span` to `self.errors`.
     pub(super) fn error(&mut self, span: Span, msg: impl Into<String>) {
         self.errors.push(TypeError { span, message: msg.into() });
     }

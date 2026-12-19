@@ -134,42 +134,49 @@ pub struct Function {
 }
 
 impl Type {
+    /// Creates a type annotation AST node with its source `span`.
     pub fn new(kind: TypeKind, span: Span) -> Self {
         Type { kind, span }
     }
 }
 
 impl Expr {
+    /// Creates an expression AST node with its source `span`.
     pub fn new(kind: ExprKind, span: Span) -> Self {
         Expr { kind, span }
     }
 }
 
 impl Stmt {
+    /// Creates a statement AST node with its source `span`.
     pub fn new(kind: StmtKind, span: Span) -> Self {
         Stmt { kind, span }
     }
 }
 
 impl Block {
+    /// Creates a block AST node from its statements, optional tail expression, and source `span`.
     pub fn new(stmts: Vec<Stmt>, tail: Option<Box<Expr>>, span: Span) -> Self {
         Block { stmts, tail, span }
     }
 }
 
 impl Let {
+    /// Creates a variable/constant/static binding AST node.
     pub fn new(name: String, tpe: Type, value: Expr, mutability: Mut, span: Span) -> Self {
         Let { name, tpe, value, mutability, span }
     }
 }
 
 impl Parameter {
+    /// Creates a function parameter AST node with its name, type, and source `span`.
     pub fn new(name: String, return_type: Type, span: Span) -> Self {
         Parameter { name, return_type, span }
     }
 }
 
 impl Function {
+    /// Creates a function declaration AST node.
     pub fn new(
         name: String,
         parameters: Vec<Parameter>,

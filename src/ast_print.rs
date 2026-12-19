@@ -19,12 +19,14 @@ fn _format_ast(items: &[ItemKind]) -> String {
     out
 }
 
+/// Returns the box-drawing branch connector and the indentation prefix for child nodes.
 fn _branch(prefix: &str, is_last: bool) -> (&'static str, String) {
     let connector = if is_last { "└── " } else { "├── " };
     let child_prefix = format!("{prefix}{}", if is_last { "    " } else { "│   " });
     (connector, child_prefix)
 }
 
+/// Appends a formatted top-level or nested item (`fn`, `let`, `const`, `static`) to `out`.
 fn _write_item(out: &mut String, item: &ItemKind, prefix: &str, is_last: bool) {
     match item {
         ItemKind::Function(func) => _write_function(out, func, prefix, is_last),
@@ -34,6 +36,7 @@ fn _write_item(out: &mut String, item: &ItemKind, prefix: &str, is_last: bool) {
     }
 }
 
+/// Appends a formatted function signature and its body block to `out`.
 fn _write_function(out: &mut String, func: &Function, prefix: &str, is_last: bool) {
     let (conn, child_prefix) = _branch(prefix, is_last);
     let params = _format_params(&func.parameters);
@@ -45,6 +48,7 @@ fn _write_function(out: &mut String, func: &Function, prefix: &str, is_last: boo
     _write_block_children(out, &func.body, &child_prefix);
 }
 
+/// Appends a formatted `let`/`const`/`static` binding and its initializer expression to `out`.
 fn _write_binding(
     out: &mut String,
     keyword: &str,
@@ -66,6 +70,7 @@ fn _write_binding(
     _write_expr(out, &binding.value, &child_prefix, true);
 }
 
+/// Appends all statements and the optional tail expression of a block to `out`.
 fn _write_block_children(out: &mut String, block: &Block, prefix: &str) {
     let has_tail = block.tail.is_some();
     for (i, stmt) in block.stmts.iter().enumerate() {
@@ -79,6 +84,7 @@ fn _write_block_children(out: &mut String, block: &Block, prefix: &str) {
     }
 }
 
+/// Appends a single statement node and its children to `out`.
 fn _write_stmt(out: &mut String, stmt: &Stmt, prefix: &str, is_last: bool) {
     let (conn, child_prefix) = _branch(prefix, is_last);
     match &stmt.kind {
@@ -130,6 +136,7 @@ fn _write_stmt(out: &mut String, stmt: &Stmt, prefix: &str, is_last: bool) {
     }
 }
 
+/// Appends a labeled group of expressions (used for multi-assignment targets and values) to `out`.
 fn _write_expr_group(
     out: &mut String,
     label: &str,
@@ -144,6 +151,7 @@ fn _write_expr_group(
     }
 }
 
+/// Appends a single expression node and its subexpressions to `out`.
 fn _write_expr(out: &mut String, expr: &Expr, prefix: &str, is_last: bool) {
     let (conn, child_prefix) = _branch(prefix, is_last);
     match &expr.kind {
@@ -206,6 +214,7 @@ fn _write_expr(out: &mut String, expr: &Expr, prefix: &str, is_last: bool) {
     }
 }
 
+/// Formats a function parameter list as `name: type, ...`.
 fn _format_params(params: &[Parameter]) -> String {
     params
         .iter()
@@ -214,6 +223,7 @@ fn _format_params(params: &[Parameter]) -> String {
         .join(", ")
 }
 
+/// Formats an AST [`Type`] into its UPL source representation.
 fn _format_type(ty: &Type) -> String {
     match &ty.kind {
         TypeKind::Int32 => "int".to_string(),
@@ -223,6 +233,7 @@ fn _format_type(ty: &Type) -> String {
     }
 }
 
+/// Formats a [`Literal`] for AST tree display.
 fn _format_literal(lit: &Literal) -> String {
     match lit {
         Literal::Int(digits) => format!("Int({digits})"),
@@ -231,6 +242,7 @@ fn _format_literal(lit: &Literal) -> String {
     }
 }
 
+/// Returns the source symbol string for a binary operator.
 fn _format_binop(op: &BinOp) -> &'static str {
     match op {
         BinOp::Or => "||",
@@ -249,6 +261,7 @@ fn _format_binop(op: &BinOp) -> &'static str {
     }
 }
 
+/// Returns the source symbol string for a unary operator.
 fn _format_unop(op: &UnOp) -> &'static str {
     match op {
         UnOp::Neg => "-",

@@ -47,15 +47,18 @@ struct OutputPaths {
     out_path: PathBuf,
 }
 
+/// Prints CLI usage instructions to stderr and exits with code 1.
 fn usage() -> ! {
     eprintln!("{USAGE}");
     std::process::exit(1);
 }
 
+/// Resolves a lexer token ID to its grammar display name for `--tokens` output.
 fn token_name(tok_id: u32) -> &'static str {
     parser_y::token_epp(cfgrammar::TIdx(tok_id)).unwrap_or("?")
 }
 
+/// Sanitizes a file stem into a valid JVM class identifier (prefixing `Upl_` if it starts with a digit).
 fn sanitize_class_name(raw_stem: &str) -> String {
     let mut name: String = raw_stem
         .chars()
@@ -101,6 +104,7 @@ fn resolve_output_paths(input_path: &Path, output: Option<&Path>) -> OutputPaths
     OutputPaths { source_name, class_name, log_path, tac_path, out_path }
 }
 
+/// Parses command-line flags and the input `.upl` file path into [`CliOptions`].
 fn parse_args() -> CliOptions {
     let mut input_path: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
@@ -241,6 +245,7 @@ fn run_pipeline(opts: &CliOptions, paths: &OutputPaths) -> (CompileLog, String) 
     (CompileLog::success(paths.source_name.clone(), log_symbols, log_tac), input)
 }
 
+/// CLI entry point: handles `--tokens` mode or runs the full compilation pipeline and writes logs/diagnostics.
 fn main() {
     let opts = parse_args();
 

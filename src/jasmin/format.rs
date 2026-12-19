@@ -1,5 +1,6 @@
 use crate::typeck::Ty;
 
+/// Converts an internal [`Ty`] to its JVM field/method type descriptor (`I`, `Z`, `Ljava/lang/String;`, `V`).
 pub(super) fn ty_desc(ty: &Ty) -> &'static str {
     match ty {
         Ty::Int => "I",
@@ -10,6 +11,7 @@ pub(super) fn ty_desc(ty: &Ty) -> &'static str {
     }
 }
 
+/// Builds a JVM method descriptor `(<param_descs>)<ret_desc>` from TAC parameters and return type.
 pub(super) fn fn_desc(params: &[(String, Ty)], ret: &Ty) -> String {
     let mut s = String::from("(");
     for (_, ty) in params {
@@ -20,6 +22,7 @@ pub(super) fn fn_desc(params: &[(String, Ty)], ret: &Ty) -> String {
     s
 }
 
+/// Selects the most compact JVM instruction (`iconst_*`, `bipush`, `sipush`, or `ldc`) to push `n`.
 pub(super) fn int_const_insn(n: i32) -> String {
     match n {
         -1 => "iconst_m1".into(),
@@ -30,6 +33,7 @@ pub(super) fn int_const_insn(n: i32) -> String {
     }
 }
 
+/// Escapes special characters inside a string literal for Jasmin `ldc "..."` syntax.
 pub(super) fn escape_jasmin_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {

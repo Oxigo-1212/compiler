@@ -178,6 +178,7 @@ pub(super) fn decode_function(
     blocks
 }
 
+/// Extracts a TAC label operand as `"L<id>"`, panicking if missing or non-label.
 fn expect_label(op: Option<&Operand>) -> String {
     match op {
         Some(Operand::Label(id)) => format!("L{id}"),
@@ -185,6 +186,7 @@ fn expect_label(op: Option<&Operand>) -> String {
     }
 }
 
+/// Resolves a TAC `Temp` or `Var` operand into a Jasmin [`Place`] (`Temp`, `Local`, or `Global`).
 fn decode_place(op: &Operand, func: &TacFunction) -> Place {
     match op {
         Operand::Temp(id) => Place::Temp(*id),
@@ -199,6 +201,7 @@ fn decode_place(op: &Operand, func: &TacFunction) -> Place {
     }
 }
 
+/// Decodes a TAC literal, temp, or variable operand into a typed Jasmin [`Value`].
 fn decode_value(op: &Operand, func: &TacFunction) -> Value {
     match op {
         Operand::Int(n) => Value::Int(*n),

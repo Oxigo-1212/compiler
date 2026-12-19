@@ -52,18 +52,21 @@ impl MethodBuf {
         }
     }
 
+    /// Appends one indented Jasmin instruction and updates the tracked operand stack depth.
     fn emit(&mut self, line: &str, delta: i32) {
         let _ = writeln!(self.body, "    {line}");
         self.cur_stack = (self.cur_stack + delta).max(0);
         self.max_stack = self.max_stack.max(self.cur_stack);
     }
 
+    /// Appends a branch target label (`<label>:`) to the method body.
     fn emit_label(&mut self, label: &str) {
         let _ = writeln!(self.body, "{label}:");
     }
 }
 
 impl<'a> JasminEmitter<'a> {
+    /// Decodes a `TacFunction` into basic blocks and emits its complete `.method ... .end method` block.
     pub(super) fn emit_method(&mut self, func: &TacFunction, access: &str, desc: &str) {
         let mut m = MethodBuf::new(func);
         let blocks = decode_function(func, self.globals, &self.fn_sigs);
@@ -87,6 +90,7 @@ impl<'a> JasminEmitter<'a> {
         let _ = writeln!(self.out, ".end method");
     }
 
+    /// Lowers a single decoded Jasmin IR instruction into JVM bytecode lines.
     fn emit_instr(&mut self, m: &mut MethodBuf, instr: &Instr) {
         match instr {
             Instr::Assign { dst, src, ty } => {
@@ -172,6 +176,7 @@ impl<'a> JasminEmitter<'a> {
         }
     }
 
+    /// Emits a basic block's terminator (`goto`, `ifne`/`ifeq`, `return`), eliding redundant fallthrough jumps.
     fn emit_terminator(&mut self, m: &mut MethodBuf, term: &Terminator, next_label: Option<&str>) {
         match term {
             Terminator::Branch(target) => {
@@ -199,6 +204,7 @@ impl<'a> JasminEmitter<'a> {
         }
     }
 
+    /// Emits bytecode to push a literal or [`Place`] value onto the JVM operand stack.
     fn load_value(&mut self, m: &mut MethodBuf, val: &Value, ty: &Ty) {
         match val {
             Value::Int(n) => m.emit(&int_const_insn(*n), 1),
@@ -222,6 +228,7 @@ impl<'a> JasminEmitter<'a> {
         }
     }
 
+    /// Emits bytecode (`istore`/`astore`/`putstatic`) to pop the top stack value into `dst`.
     fn store_place(&mut self, m: &mut MethodBuf, dst: &Place, ty: &Ty) {
         match dst {
             Place::Local(name) => {

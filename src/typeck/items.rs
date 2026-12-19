@@ -71,6 +71,7 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    /// Type-checks a top-level `let`/`const`/`static` initializer against its declared type.
     fn check_global(&mut self, l: &Let) {
         if let Some(&id) = self.resolver.symbol_by_span.get(&l.span) {
             let expected = self.sym_types.get(&id).cloned().unwrap_or(Ty::Err);

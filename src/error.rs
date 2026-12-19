@@ -18,6 +18,7 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
+    /// Returns the 3-letter uppercase code string written to JSON logs.
     #[allow(dead_code)]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -56,6 +57,7 @@ pub enum ActionError {
 }
 
 impl ActionError {
+    /// Converts a parser semantic-action error into a reportable [`CompileError`], if applicable.
     pub fn into_compile_error(self) -> Option<CompileError> {
         match self {
             ActionError::ConversionError => None,
@@ -129,21 +131,25 @@ impl CompileError {
         }
     }
 
+    /// Creates a TAC-generation phase error.
     #[allow(dead_code)]
     pub fn tac(line: Option<usize>, message: impl Into<String>) -> Self {
         Self::Tac { line, col: None, message: message.into() }
     }
 
+    /// Creates a JVM/Jasmin backend error.
     #[allow(dead_code)]
     pub fn jvm(line: Option<usize>, message: impl Into<String>) -> Self {
         Self::Jvm { line, col: None, message: message.into() }
     }
 
+    /// Creates a TAC optimizer phase error.
     #[allow(dead_code)]
     pub fn opt(line: Option<usize>, message: impl Into<String>) -> Self {
         Self::Opt { line, col: None, message: message.into() }
     }
 
+    /// Creates an uncategorized (e.g. I/O) compiler error.
     #[allow(dead_code)]
     pub fn other(message: impl Into<String>) -> Self {
         Self::Other { line: None, col: None, message: message.into() }
